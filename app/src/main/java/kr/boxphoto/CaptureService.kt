@@ -142,6 +142,12 @@ class CaptureService : LifecycleService() {
         stopSelf()
     }
 
+    /** 최근 앱 화면에서 "모두 닫기"나 밀어서 닫으면 카메라 창·알림까지 같이 끔 */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopEverything()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         hideTrash()
         running = false
