@@ -1,0 +1,36 @@
+name: build-du-button
+on:
+  push:
+    branches: [du-button]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+      - name: Save log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+      - name: Push APK to du-button-apk branch
+        run: |
+          mkdir -p /tmp/out && cp app/build/outputs/apk/release/app-release-unsigned.apk /tmp/out/du-button-unsigned.apk
+          cd /tmp/out
+          git init -q && git checkout -q -b du-button-apk
+          git config user.name "github-actions" && git config user.email "actions@github.com"
+          git add du-button-unsigned.apk && git commit -qm "APK ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" du-button-apk
