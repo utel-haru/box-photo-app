@@ -84,6 +84,10 @@ class CaptureService : LifecycleService() {
 
     private val hideShot = Runnable { hideShotNow() }
 
+    // 끌 때 화면 아래 가운데에 나타나는 X(여기 놓으면 앱 끄기)
+    private var trash: FrameLayout? = null
+    private var trashBg: GradientDrawable? = null
+
     private val closeCamera = Runnable {
         if (viewer == null) { provider?.unbindAll(); capture = null; camera = null }
     }
@@ -110,6 +114,7 @@ class CaptureService : LifecycleService() {
     }
 
     private fun stopEverything() {
+        hideTrash()
         running = false
         main.removeCallbacks(closeCamera)
         provider?.unbindAll()
@@ -120,6 +125,7 @@ class CaptureService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        hideTrash()
         running = false
         removeViewer()
         removeBubble()
@@ -203,14 +209,21 @@ class CaptureService : LifecycleService() {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX; val dy = e.rawY - downY
-                    if (abs(dx) > dp(8) || abs(dy) > dp(8)) moved = true
+                    if (!moved && (abs(dx) > dp(8) || abs(dy) > dp(8))) { moved = true; showTrash() }
                     if (moved) {
                         lp.x = startX + dx.toInt(); lp.y = startY + dy.toInt()
                         wm.updateViewLayout(view, lp)
+                        markTrash(overTrash(e.rawX, e.rawY))
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> { if (!moved) openViewer(); true }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) openViewer()
+                    else if (overTrash(e.rawX, e.rawY)) { vibrate(40); stopEverything() }
+                    else hideTrash()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> { hideTrash(); true }
                 else -> false
             }
         }
@@ -394,11 +407,17 @@ class CaptureService : LifecycleService() {
         var downX = 0f; var downY = 0f; var sx = 0; var sy = 0
         handle.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; sx = lp.x; sy = lp.y; true }
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; sx = lp.x; sy = lp.y; showTrash(); true }
                 MotionEvent.ACTION_MOVE -> {
                     lp.x = sx + (e.rawX - downX).toInt(); lp.y = sy + (e.rawY - downY).toInt()
-                    wm.updateViewLayout(root, lp); true
+                    wm.updateViewLayout(root, lp)
+                    markTrash(overTrash(e.rawX, e.rawY)); true
                 }
+                MotionEvent.ACTION_UP -> {
+                    if (overTrash(e.rawX, e.rawY)) { vibrate(40); stopEverything() } else hideTrash()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> { hideTrash(); true }
                 else -> true
             }
         }
@@ -442,6 +461,56 @@ class CaptureService : LifecycleService() {
         main.removeCallbacks(hideShot)
         viewer?.let { runCatching { wm?.removeView(it) } }
         viewer = null; previewView = null; zoomLabel = null; viewerLp = null; shootBg = null; shotView = null
+    }
+
+    // ---------- 끄기 X ----------
+    private fun showTrash() {
+        if (trash != null) return
+        val wm = this.wm ?: return
+        val size = dp(72)
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL; setColor(Color.parseColor("#B3222222"))
+            setStroke(dp(2), Color.WHITE)
+        }
+        trashBg = bg
+        val x = TextView(this).apply {
+            text = "✕"; textSize = 30f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+        }
+        val v = FrameLayout(this).apply {
+            background = bg
+            addView(x, FrameLayout.LayoutParams(size, size))
+        }
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+        }
+        runCatching { wm.addView(v, lp); trash = v }
+    }
+
+    private fun hideTrash() {
+        trash?.let { runCatching { wm?.removeView(it) } }
+        trash = null; trashBg = null
+    }
+
+    /** 손가락이 X 근처(지름의 1.5배 안)에 있는지 */
+    private fun overTrash(rx: Float, ry: Float): Boolean {
+        val t = trash ?: return false
+        if (t.width == 0) return false
+        val loc = IntArray(2); t.getLocationOnScreen(loc)
+        val cx = loc[0] + t.width / 2f; val cy = loc[1] + t.height / 2f
+        val r = t.width * 0.9f
+        return (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy) <= r * r
+    }
+
+    private fun markTrash(on: Boolean) {
+        trashBg?.setColor(if (on) COLOR_FAIL else Color.parseColor("#B3222222"))
+        trash?.scaleX = if (on) 1.2f else 1f; trash?.scaleY = if (on) 1.2f else 1f
     }
 
     private fun showShot(bmp: Bitmap) {
