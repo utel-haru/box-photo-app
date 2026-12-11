@@ -423,8 +423,9 @@ class CaptureService : LifecycleService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (keepX ?: (dm.widthPixels - w - dp(8))).coerceIn(0, maxOf(0, dm.widthPixels - w))
-            y = keepY ?: dp(80)
+            // 처음 뜰 때는 화면 왼쪽 위 모서리(상태 표시줄 바로 아래)에 붙임
+            x = (keepX ?: 0).coerceIn(0, maxOf(0, dm.widthPixels - w))
+            y = keepY ?: statusBarHeight()
         }
         viewerLp = lp
 
@@ -595,6 +596,12 @@ class CaptureService : LifecycleService() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    @SuppressLint("InternalInsetResource", "DiscouragedApi")
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
+    }
 }
 
 private const val WRAP = -2 // WRAP_CONTENT
