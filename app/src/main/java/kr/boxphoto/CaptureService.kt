@@ -100,7 +100,7 @@ class CaptureService : LifecycleService() {
             ACTION_STOP -> { stopEverything(); return START_NOT_STICKY }
             ACTION_SHOOT -> { if (!running) startUp(); shoot() }
             ACTION_OPEN -> {
-                if (!running) Config.setSizeIndex(this, 1)   // 처음 뜰 때는 중간 크기(60%)
+                if (!running) Config.setSizeIndex(this, 0)   // 처음 뜰 때는 작은 크기(40%)
                 startUp(viewerFirst = true)
                 if (viewer == null) openViewer()
             }
