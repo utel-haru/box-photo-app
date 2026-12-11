@@ -18,8 +18,8 @@ android {
         applicationId = "kr.boxphoto"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
     // 서명 키가 폴더에 있을 때만 서명함. 없으면(GitHub 빌드) 서명 안 된 APK를 만들고 따로 서명.
     val ks = rootProject.file("keystore/boxphoto.jks")

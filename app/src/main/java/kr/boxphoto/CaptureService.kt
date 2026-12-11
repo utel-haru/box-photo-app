@@ -54,6 +54,8 @@ class CaptureService : LifecycleService() {
         const val ACTION_START = "kr.boxphoto.START"
         const val ACTION_SHOOT = "kr.boxphoto.SHOOT"
         const val ACTION_STOP = "kr.boxphoto.STOP"
+        const val ACTION_OPEN = "kr.boxphoto.OPEN"     // 바로 카메라 창으로 시작
+        private const val LONG_MS = 500L
         private const val CH = "box"
         private const val NID = 7
         private const val IDLE_MS = 120_000L   // 2분 안 찍으면 카메라 닫기
@@ -97,12 +99,17 @@ class CaptureService : LifecycleService() {
         when (intent?.action) {
             ACTION_STOP -> { stopEverything(); return START_NOT_STICKY }
             ACTION_SHOOT -> { if (!running) startUp(); shoot() }
+            ACTION_OPEN -> {
+                if (!running) Config.setSizeIndex(this, 1)   // 처음 뜰 때는 중간 크기(60%)
+                startUp(viewerFirst = true)
+                if (viewer == null) openViewer()
+            }
             else -> startUp()
         }
         return START_NOT_STICKY
     }
 
-    private fun startUp() {
+    private fun startUp(viewerFirst: Boolean = false) {
         if (running) return
         makeChannel()
         ServiceCompat.startForeground(
@@ -110,7 +117,18 @@ class CaptureService : LifecycleService() {
             if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
         )
         running = true
-        showBubble()
+        if (!viewerFirst) showBubble()
+    }
+
+    /** 움직이지 않고 꾹 누르면 설정 화면 열기 */
+    private fun openSettings() {
+        vibrate(30)
+        hideTrash()
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_SETTINGS, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        )
     }
 
     private fun stopEverything() {
@@ -152,7 +170,8 @@ class CaptureService : LifecycleService() {
 
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(
-            this, 3, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+            this, 3, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_SETTINGS, true),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CH)
             .setSmallIcon(R.drawable.ic_stat)
@@ -201,15 +220,19 @@ class CaptureService : LifecycleService() {
             x = resources.displayMetrics.widthPixels - size - dp(12)
             y = resources.displayMetrics.heightPixels / 3
         }
-        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false; var longed = false
+        val longPress = Runnable { if (!moved) { longed = true; openSettings() } }
         view.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; moved = false; true
+                    downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; moved = false; longed = false
+                    main.postDelayed(longPress, LONG_MS); true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX; val dy = e.rawY - downY
-                    if (!moved && (abs(dx) > dp(8) || abs(dy) > dp(8))) { moved = true; showTrash() }
+                    if (!moved && !longed && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
+                        moved = true; main.removeCallbacks(longPress); showTrash()
+                    }
                     if (moved) {
                         lp.x = startX + dx.toInt(); lp.y = startY + dy.toInt()
                         wm.updateViewLayout(view, lp)
@@ -218,12 +241,14 @@ class CaptureService : LifecycleService() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) openViewer()
+                    main.removeCallbacks(longPress)
+                    if (longed) Unit
+                    else if (!moved) openViewer()
                     else if (overTrash(e.rawX, e.rawY)) { vibrate(40); stopEverything() }
                     else hideTrash()
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> { hideTrash(); true }
+                MotionEvent.ACTION_CANCEL -> { main.removeCallbacks(longPress); hideTrash(); true }
                 else -> false
             }
         }
@@ -404,20 +429,32 @@ class CaptureService : LifecycleService() {
         viewerLp = lp
 
         // 손잡이를 끌어 창 옮기기
-        var downX = 0f; var downY = 0f; var sx = 0; var sy = 0
+        var downX = 0f; var downY = 0f; var sx = 0; var sy = 0; var hMoved = false; var hLonged = false
+        val hLong = Runnable { if (!hMoved) { hLonged = true; openSettings() } }
         handle.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; sx = lp.x; sy = lp.y; showTrash(); true }
-                MotionEvent.ACTION_MOVE -> {
-                    lp.x = sx + (e.rawX - downX).toInt(); lp.y = sy + (e.rawY - downY).toInt()
-                    wm.updateViewLayout(root, lp)
-                    markTrash(overTrash(e.rawX, e.rawY)); true
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY; sx = lp.x; sy = lp.y; hMoved = false; hLonged = false
+                    main.postDelayed(hLong, LONG_MS); true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (overTrash(e.rawX, e.rawY)) { vibrate(40); stopEverything() } else hideTrash()
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX; val dy = e.rawY - downY
+                    if (!hMoved && !hLonged && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
+                        hMoved = true; main.removeCallbacks(hLong); showTrash()
+                    }
+                    if (hMoved) {
+                        lp.x = sx + dx.toInt(); lp.y = sy + dy.toInt()
+                        wm.updateViewLayout(root, lp)
+                        markTrash(overTrash(e.rawX, e.rawY))
+                    }
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> { hideTrash(); true }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(hLong)
+                    if (hMoved && overTrash(e.rawX, e.rawY)) { vibrate(40); stopEverything() } else hideTrash()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> { main.removeCallbacks(hLong); hideTrash(); true }
                 else -> true
             }
         }
@@ -432,9 +469,22 @@ class CaptureService : LifecycleService() {
                 return true
             }
         })
+        var pDownX = 0f; var pDownY = 0f; var pLonged = false; var pMulti = false
+        val pLong = Runnable { if (!pMulti) { pLonged = true; openSettings() } }
         pv.setOnTouchListener { v, e ->
             scaler.onTouchEvent(e)
-            if (e.action == MotionEvent.ACTION_UP && !scaler.isInProgress && e.pointerCount == 1) {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pDownX = e.rawX; pDownY = e.rawY; pLonged = false; pMulti = false
+                    main.postDelayed(pLong, LONG_MS)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> { pMulti = true; main.removeCallbacks(pLong) }
+                MotionEvent.ACTION_MOVE -> if (abs(e.rawX - pDownX) > dp(8) || abs(e.rawY - pDownY) > dp(8)) {
+                    pMulti = true; main.removeCallbacks(pLong)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> main.removeCallbacks(pLong)
+            }
+            if (e.action == MotionEvent.ACTION_UP && !pLonged && !pMulti && !scaler.isInProgress && e.pointerCount == 1) {
                 val pt = pv.meteringPointFactory.createPoint(e.x, e.y)
                 camera?.cameraControl?.startFocusAndMetering(
                     androidx.camera.core.FocusMeteringAction.Builder(pt).build()

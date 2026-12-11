@@ -21,12 +21,21 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
 
+    companion object { const val EXTRA_SETTINGS = "settings" }
+
     private lateinit var urlBox: EditText
     private lateinit var state: TextView
     private lateinit var startBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 설정이 다 되어 있으면 설정 화면 없이 바로 카메라 창으로 시작
+        if (!intent.getBooleanExtra(EXTRA_SETTINGS, false) && urlOk() && camOk() && overlayOk()) {
+            startForegroundService(Intent(this, CaptureService::class.java).setAction(CaptureService.ACTION_OPEN))
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
         val pad = dp(20)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -40,7 +49,7 @@ class MainActivity : Activity() {
         }
 
         col.addView(text("박스 사진", 24f))
-        col.addView(text("떠 있는 파란 버튼을 누르면 작은 카메라 창이 열려요. 보면서 찍기를 누르면 드라이브 \"박스 사진\" 폴더에 올라가요. 두 손가락으로 확대, 한 번 누르면 초점을 맞춰요.", 14f))
+        col.addView(text("설정이 다 되면 앱 아이콘을 누를 때 바로 카메라 창이 떠요. 찍기를 누르면 드라이브 \"박스 사진\" 폴더에 올라가요. 두 손가락으로 확대, 한 번 누르면 초점. 창이나 파란 버튼을 꾹 누르면 이 설정 화면, 끌어서 아래 X에 놓으면 꺼져요.", 14f))
 
         col.addView(text("앱스 스크립트 주소", 15f))
         urlBox = EditText(this).apply {
@@ -121,12 +130,13 @@ class MainActivity : Activity() {
         } else {
             if (!ready()) return
             // 앱 화면이 보일 때 시작해야 클로드 앱이 앞에 있을 때도 카메라를 쓸 수 있음
-            startForegroundService(Intent(this, CaptureService::class.java).setAction(CaptureService.ACTION_START))
+            startForegroundService(Intent(this, CaptureService::class.java).setAction(CaptureService.ACTION_OPEN))
         }
         startBtn.postDelayed({ refresh() }, 400)
     }
 
     private fun refresh() {
+        if (!::state.isInitialized) return
         fun mark(b: Boolean) = if (b) "켜짐" else "꺼짐"
         state.text = "주소: ${if (urlOk()) "있음" else "없음"}   카메라: ${mark(camOk())}   위에 표시: ${mark(overlayOk())}"
         startBtn.text = if (CaptureService.running) "3. 끄기 (버튼 숨기기)" else "3. 시작"
