@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -29,13 +31,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 설정이 다 되어 있으면 설정 화면 없이 바로 카메라 창으로 시작
-        if (!intent.getBooleanExtra(EXTRA_SETTINGS, false) && urlOk() && camOk() && overlayOk()) {
-            startForegroundService(Intent(this, CaptureService::class.java).setAction(CaptureService.ACTION_OPEN))
-            finish()
-            overridePendingTransition(0, 0)
-            return
-        }
+        // 설정이 다 되어 있으면 설정 화면 없이 바로 카메라 창으로 시작.
+        // 끝내지(finish) 않고 뒤로만 보내서 최근 앱 목록에 남게 함 → "모두 닫기" 하면 카메라 창도 같이 꺼짐
+        if (quickStart(intent)) { quick = true; return }
+        window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
         val pad = dp(20)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -93,14 +92,38 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(col) })
     }
 
+    private var quick = false
+
+    private fun quickStart(i: Intent?): Boolean {
+        if (i?.getBooleanExtra(EXTRA_SETTINGS, false) == true) return false
+        if (!(urlOk() && camOk() && overlayOk())) return false
+        startForegroundService(Intent(this, CaptureService::class.java).setAction(CaptureService.ACTION_OPEN))
+        moveTaskToBack(true)
+        overridePendingTransition(0, 0)
+        return true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (quickStart(intent)) return
+        // 카메라 창만 띄운 상태에서 설정 화면을 열라는 요청이면 화면을 새로 그림
+        if (quick) { quick = false; recreate() }
+    }
+
+    // 뒤로 가기로 끝내지 않고 뒤로만 보냄(최근 앱 목록에 남게)
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { moveTaskToBack(true) }
+
+    // 카메라 창만 띄운 상태(화면 없음)에서 최근 앱 목록으로 다시 열면 투명 창이 터치를 막지 않게 바로 뒤로 보냄
     override fun onResume() {
         super.onResume()
-        refresh()
+        if (quick) moveTaskToBack(true) else refresh()
     }
 
     override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, r: IntArray) {
         super.onRequestPermissionsResult(rc, p, r)
-        refresh()
+        if (!quick) refresh()
     }
 
     private fun save() {

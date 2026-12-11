@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 설정이 다 됐을 때 화면이 번쩍이지 않게 투명하게 시작. 설정 화면일 때는 코드에서 흰 바탕으로 바꿈 -->
+    <style name="Quick" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>
