@@ -2,4 +2,10 @@
 <resources>
     <color name="icon_bg">#FFFFFF</color>
     <string name="access_desc">듀 버튼이 Claude 듀엣 화면의 버튼(통화 시작·종료)을 대신 눌러 줘요. 고른 듀엣 앱 화면만 읽고, 다른 앱 화면 내용은 저장하거나 보내지 않아요.</string>
+    <!-- 준비가 다 됐을 때 화면이 번쩍이지 않게 투명하게 시작. 설정 화면일 때는 코드에서 흰 바탕으로 바꿈 -->
+    <style name="Quick" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

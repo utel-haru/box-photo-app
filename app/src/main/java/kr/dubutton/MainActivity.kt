@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -23,6 +25,11 @@ import androidx.core.app.NotificationManagerCompat
 
 class MainActivity : Activity() {
 
+    companion object {
+        /** 이 값이 있으면 준비가 다 돼 있어도 설정 화면을 보여 줌(버튼 길게 누르기·알림에서) */
+        const val EXTRA_SETTINGS = "settings"
+    }
+
     private lateinit var state: TextView
     private lateinit var pkgBtn: Button
     private lateinit var startBtn: Button
@@ -33,6 +40,15 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 준비가 다 돼 있으면 화면 없이 떠 있는 버튼만 켜고 바로 닫음
+        if (!intent.getBooleanExtra(EXTRA_SETTINGS, false) && overlayOk() && Prefs.pkg(this).isNotEmpty()) {
+            if (!MicService.running)
+                startForegroundService(Intent(this, MicService::class.java).setAction(MicService.ACTION_START))
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
+        window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
         val pad = dp(18)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -51,7 +67,8 @@ class MainActivity : Activity() {
             "화면에 \"듀\" 버튼이 떠 있어요.\n" +
                 "• 듀엣 통화가 없을 때 누르면 듀엣 앱을 열어요.\n" +
                 "• 통화 중에 누르면 마이크를 켜고 꺼요(주황=켜짐, 회색+빨간 사선=꺼짐).\n" +
-                "• 끌어서 아래 가운데 X에 놓으면 마이크를 되돌리고 듀엣 통화를 끊고 이 앱도 꺼져요.", 14f
+                "• 끌어서 아래 가운데 X에 놓으면 마이크를 되돌리고 듀엣 통화를 끊고 이 앱도 꺼져요.\n" +
+                "• 준비가 다 되면 다음부터는 앱 아이콘을 눌러도 이 화면 없이 버튼만 바로 떠요. 이 화면은 버튼을 길게 누르거나 알림을 누르면 다시 열려요.", 14f
         ))
 
         state = text("", 14f)

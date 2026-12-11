@@ -160,7 +160,7 @@ class MicService : Service() {
         val pkg = Prefs.pkg(this)
         if (pkg.isEmpty()) {
             toast("설정에서 듀엣 앱을 먼저 골라 주세요")
-            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            startActivity(settingsIntent())
             return
         }
         val i = packageManager.getLaunchIntentForPackage(pkg)
@@ -199,6 +199,10 @@ class MicService : Service() {
         stopSelf()
     }
 
+    private fun settingsIntent() = Intent(this, MainActivity::class.java)
+        .putExtra(MainActivity.EXTRA_SETTINGS, true)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
     // ---------- 알림 ----------
     private fun makeChannel() {
         val nm = getSystemService(NotificationManager::class.java)
@@ -217,7 +221,7 @@ class MicService : Service() {
 
     private fun buildNotification(text: String): Notification {
         val open = PendingIntent.getActivity(
-            this, 5, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+            this, 5, settingsIntent(), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CH)
             .setSmallIcon(R.drawable.ic_stat)
@@ -251,14 +255,22 @@ class MicService : Service() {
             y = resources.displayMetrics.heightPixels / 3
         }
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+        var longDone = false
+        val longPress = Runnable {
+            longDone = true; vibrate(40)
+            runCatching { startActivity(settingsIntent()) }
+        }
         view.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; moved = false; true
+                    downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; moved = false
+                    longDone = false; main.postDelayed(longPress, 700); true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX; val dy = e.rawY - downY
-                    if (!moved && (abs(dx) > dp(8) || abs(dy) > dp(8))) { moved = true; showTrash() }
+                    if (!moved && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
+                        moved = true; main.removeCallbacks(longPress); showTrash()
+                    }
                     if (moved) {
                         lp.x = startX + dx.toInt(); lp.y = startY + dy.toInt()
                         runCatching { wm.updateViewLayout(view, lp) }
@@ -267,12 +279,14 @@ class MicService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) tap()
+                    main.removeCallbacks(longPress)
+                    if (longDone) { }
+                    else if (!moved) tap()
                     else if (overTrash(e.rawX, e.rawY)) { vibrate(40); quit(endCall = true) }
                     else hideTrash()
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> { hideTrash(); true }
+                MotionEvent.ACTION_CANCEL -> { main.removeCallbacks(longPress); hideTrash(); true }
                 else -> false
             }
         }
