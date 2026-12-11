@@ -58,6 +58,7 @@ class CaptureService : LifecycleService() {
         private const val NID = 7
         private const val IDLE_MS = 120_000L   // 2분 안 찍으면 카메라 닫기
         private const val MAX_SIDE = 1920
+        private const val SHOT_MS = 10_000L    // 찍은 사진 보여 주는 시간
         @Volatile var running = false
     }
 
@@ -79,6 +80,9 @@ class CaptureService : LifecycleService() {
     private var previewView: PreviewView? = null
     private var zoomLabel: TextView? = null
     private var shootBg: GradientDrawable? = null
+    private var shotView: ImageView? = null
+
+    private val hideShot = Runnable { hideShotNow() }
 
     private val closeCamera = Runnable {
         if (viewer == null) { provider?.unbindAll(); capture = null; camera = null }
@@ -232,8 +236,8 @@ class CaptureService : LifecycleService() {
         withCamera { ic ->
             ic.takePicture(worker, object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
-                    val jpeg = try { toJpeg(image) } finally { image.close() }
-                    main.post { setStatus("올리는 중") }
+                    val (jpeg, bmp) = try { toJpeg(image) } finally { image.close() }
+                    main.post { setStatus("올리는 중"); showShot(bmp) }
                     val name = "box_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.KOREA).format(Date()) + ".jpg"
                     val err = Uploader.upload(Config.url(this@CaptureService), name, jpeg)
                     main.post { done(err, name) }
@@ -316,8 +320,28 @@ class CaptureService : LifecycleService() {
             setBackgroundColor(Color.BLACK)
         }
         previewView = pv
+        // 방금 찍은 사진을 카메라 화면 위에 잠깐 보여 줌. 누르면 바로 카메라로.
+        val shot = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            setOnClickListener { hideShotNow() }
+        }
+        shotView = shot
+        val camBox = FrameLayout(this).apply {
+            addView(pv, FrameLayout.LayoutParams(w, h))
+            addView(shot, FrameLayout.LayoutParams(w, h))
+        }
         val zoom = TextView(this).apply {
             text = "1.0x"; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            // 누르면 확대 풀고 1배로
+            setOnClickListener {
+                val cam = camera ?: return@setOnClickListener
+                val st = cam.cameraInfo.zoomState.value
+                val r = if (st != null) 1f.coerceIn(st.minZoomRatio, st.maxZoomRatio) else 1f
+                cam.cameraControl.setZoomRatio(r)
+                text = String.format(Locale.US, "%.1fx", r)
+            }
         }
         zoomLabel = zoom
         fun barButton(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
@@ -340,17 +364,18 @@ class CaptureService : LifecycleService() {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#CC222222"))
             setPadding(dp(6), dp(6), dp(6), dp(6))
+            // 찍기는 왼쪽 끝, 나머지 버튼과 간격 넓게
+            addView(shootBtn, LinearLayout.LayoutParams(0, dp(44), 2f).apply { marginEnd = dp(16) })
             addView(closeBtn, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
             addView(sizeBtn, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
-            addView(shootBtn, LinearLayout.LayoutParams(0, dp(44), 2f).apply { marginEnd = dp(6) })
             addView(zoom, LinearLayout.LayoutParams(0, dp(44), 1f))
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             elevation = dp(8).toFloat()
-            addView(handle, LinearLayout.LayoutParams(w, WRAP))
-            addView(pv, LinearLayout.LayoutParams(w, h))
+            addView(camBox, LinearLayout.LayoutParams(w, h))
             addView(bar, LinearLayout.LayoutParams(w, WRAP))
+            addView(handle, LinearLayout.LayoutParams(w, WRAP))
         }
         val lp = WindowManager.LayoutParams(
             WRAP, WRAP,
@@ -414,11 +439,25 @@ class CaptureService : LifecycleService() {
     }
 
     private fun removeViewer() {
+        main.removeCallbacks(hideShot)
         viewer?.let { runCatching { wm?.removeView(it) } }
-        viewer = null; previewView = null; zoomLabel = null; viewerLp = null; shootBg = null
+        viewer = null; previewView = null; zoomLabel = null; viewerLp = null; shootBg = null; shotView = null
     }
 
-    private fun toJpeg(image: ImageProxy): ByteArray {
+    private fun showShot(bmp: Bitmap) {
+        val v = shotView ?: return
+        v.setImageBitmap(bmp)
+        v.visibility = View.VISIBLE
+        main.removeCallbacks(hideShot)
+        main.postDelayed(hideShot, SHOT_MS)
+    }
+
+    private fun hideShotNow() {
+        main.removeCallbacks(hideShot)
+        shotView?.let { it.visibility = View.GONE; it.setImageDrawable(null) }
+    }
+
+    private fun toJpeg(image: ImageProxy): Pair<ByteArray, Bitmap> {
         var bmp = image.toBitmap()
         val rot = image.imageInfo.rotationDegrees
         val scale = MAX_SIDE.toFloat() / max(bmp.width, bmp.height)
@@ -428,7 +467,7 @@ class CaptureService : LifecycleService() {
         if (!m.isIdentity) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-        return out.toByteArray()
+        return out.toByteArray() to bmp
     }
 
     private fun vibrate(ms: Long) {
