@@ -251,8 +251,9 @@ class MicService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = resources.displayMetrics.widthPixels - size - dp(12)
-            y = resources.displayMetrics.heightPixels / 3
+            // 처음 뜰 때 화면 왼쪽 가장자리, 세로 가운데
+            x = dp(4)
+            y = (resources.displayMetrics.heightPixels - size) / 2
         }
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
         var longDone = false
