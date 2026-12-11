@@ -93,6 +93,12 @@ class MicService : Service() {
         main.post(tick)
     }
 
+    /** 최근 앱 화면에서 "모두 닫기"나 밀어서 닫으면 버튼도 같이 끔(듀엣 통화는 건드리지 않음) */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (running) quit(endCall = false)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         main.removeCallbacks(tick)
         restoreMic()

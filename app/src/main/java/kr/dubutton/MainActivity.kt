@@ -40,14 +40,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 준비가 다 돼 있으면 화면 없이 떠 있는 버튼만 켜고 바로 닫음
-        if (!intent.getBooleanExtra(EXTRA_SETTINGS, false) && overlayOk() && Prefs.pkg(this).isNotEmpty()) {
-            if (!MicService.running)
-                startForegroundService(Intent(this, MicService::class.java).setAction(MicService.ACTION_START))
-            finish()
-            overridePendingTransition(0, 0)
-            return
-        }
+        // 준비가 다 돼 있으면 화면 없이 떠 있는 버튼만 켜고 뒤로 보냄.
+        // 끝내지(finish) 않고 뒤로만 보내서 최근 앱 목록에 남게 함 → "모두 닫기" 하면 버튼도 같이 꺼짐
+        if (quickStart(intent)) { quick = true; return }
         window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
         val pad = dp(18)
         val col = LinearLayout(this).apply {
@@ -124,10 +119,35 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(col) })
     }
 
-    override fun onResume() { super.onResume(); refresh() }
+    private var quick = false
+
+    private fun quickStart(i: Intent?): Boolean {
+        if (i?.getBooleanExtra(EXTRA_SETTINGS, false) == true) return false
+        if (!overlayOk() || Prefs.pkg(this).isEmpty()) return false
+        if (!MicService.running)
+            startForegroundService(Intent(this, MicService::class.java).setAction(MicService.ACTION_START))
+        moveTaskToBack(true)
+        overridePendingTransition(0, 0)
+        return true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (quickStart(intent)) return
+        // 버튼만 띄운 상태에서 설정 화면을 열라는 요청이면 화면을 새로 그림
+        if (quick) { quick = false; recreate() }
+    }
+
+    // 뒤로 가기로 끝내지 않고 뒤로만 보냄(최근 앱 목록에 남게)
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { moveTaskToBack(true) }
+
+    // 버튼만 띄운 상태(화면 없음)에서 최근 앱 목록으로 다시 열면 투명 창이 터치를 막지 않게 바로 뒤로 보냄
+    override fun onResume() { super.onResume(); if (quick) moveTaskToBack(true) else refresh() }
 
     override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, r: IntArray) {
-        super.onRequestPermissionsResult(rc, p, r); refresh()
+        super.onRequestPermissionsResult(rc, p, r); if (!quick) refresh()
     }
 
     private fun overlayOk() = Settings.canDrawOverlays(this)
