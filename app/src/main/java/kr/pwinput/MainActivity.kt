@@ -353,7 +353,7 @@ class MainActivity : Activity(), Box.Listener {
         root.addView(info)
 
         val search = EditText(this).apply {
-            hint = "찾기 (현장·항목·아이디·메모)"
+            hint = "찾기 (이름·아이디·메모)"
             isSingleLine = true
             setText(query)
             background = GradientDrawable().apply { cornerRadius = 10 * dp; setColor(Color.WHITE); setStroke(px(1), 0xFFD5DBE3.toInt()) }
@@ -373,9 +373,9 @@ class MainActivity : Activity(), Box.Listener {
         val ad = EntryAdapter()
         listAdapter = ad
         lv.adapter = ad
-        lv.setOnItemClickListener { _, _, pos, _ -> (ad.getItem(pos) as? Entry)?.let { showDetail(it) } }
+        lv.setOnItemClickListener { _, _, pos, _ -> onRowClick(ad.getItem(pos)) }
         frame.addView(lv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val empty = text("아직 목록이 없어요.\n+ 로 하나씩 넣거나, ⋮ 메뉴의 '엑셀 올리기'로 한꺼번에 넣어 주세요.", 15f, color = GRAY).apply {
+        val empty = text("아직 목록이 없어요.\n+ 로 현장을 만들거나, ⋮ 메뉴의 '엑셀 올리기'로 한꺼번에 넣어 주세요.", 15f, color = GRAY).apply {
             gravity = Gravity.CENTER; setPadding(px(30), px(60), px(30), 0)
         }
         frame.addView(empty, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -384,7 +384,7 @@ class MainActivity : Activity(), Box.Listener {
             gravity = Gravity.CENTER
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(BLUE) }
             elevation = 6 * dp
-            setOnClickListener { showEdit(null) }
+            setOnClickListener { showEdit(null, null) }
         }
         frame.addView(add, FrameLayout.LayoutParams(px(60), px(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, px(20), px(24)) })
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -395,54 +395,132 @@ class MainActivity : Activity(), Box.Listener {
     }
 
     private val collator: Collator = Collator.getInstance(Locale.KOREAN)
+    private val expanded = mutableSetOf<String>()
+
+    /** 목록을 나무 모양으로 보는 도우미. 부모가 없어진 칸은 맨 위로 본다. */
+    private inner class Tree {
+        val byId = vault.items.associateBy { it.id }
+        val kids: Map<String?, List<Entry>> = vault.items
+            .groupBy { e -> e.parent?.takeIf { byId.containsKey(it) && it != e.id } }
+            .mapValues { (_, v) -> v.sortedWith { a, b -> collator.compare(a.name, b.name) } }
+
+        fun children(id: String?) = kids[id] ?: emptyList()
+
+        fun chain(e: Entry): List<Entry> {
+            val out = ArrayList<Entry>()
+            var cur: Entry? = e
+            val seen = HashSet<String>()
+            while (cur != null && seen.add(cur.id)) {
+                out.add(0, cur)
+                val pid = cur.parent
+                cur = if (pid == null) null else byId[pid]
+            }
+            return out
+        }
+
+        fun path(e: Entry) = chain(e).joinToString(" > ") { it.name }
+
+        fun below(e: Entry): List<Entry> {
+            val out = ArrayList<Entry>()
+            val stack = ArrayDeque(children(e.id))
+            while (stack.isNotEmpty() && out.size < 100_000) {
+                val x = stack.removeFirst()
+                out += x
+                stack.addAll(children(x.id))
+            }
+            return out
+        }
+
+        /** 위에서부터 차례대로(엑셀 내보내기 순서). */
+        fun all(): List<Entry> {
+            val out = ArrayList<Entry>()
+            fun walk(id: String?) {
+                for (c in children(id)) { out += c; walk(c.id) }
+            }
+            walk(null)
+            return out
+        }
+    }
+
+    private data class Row(val e: Entry, val depth: Int, val hasKids: Boolean, val path: String?)
 
     private inner class EntryAdapter : BaseAdapter() {
-        private var rows: List<Any> = emptyList()
+        private var rows: List<Row> = emptyList()
 
         fun refresh() {
+            val t = Tree()
             val q = query.trim().lowercase()
-            val list = vault.items.filter {
-                q.isEmpty() || listOf(it.site, it.name, it.user, it.memo).any { f -> f.lowercase().contains(q) }
-            }
-            val out = mutableListOf<Any>()
-            list.groupBy { it.site.ifBlank { "기타" } }.toSortedMap(collator).forEach { (site, es) ->
-                out.add(site)
-                out.addAll(es.sortedWith { a, b -> collator.compare(a.name, b.name) })
+            val out = ArrayList<Row>()
+            if (q.isEmpty()) {
+                fun walk(id: String?, depth: Int) {
+                    for (c in t.children(id)) {
+                        val k = t.children(c.id).isNotEmpty()
+                        out += Row(c, depth, k, null)
+                        if (k && c.id in expanded) walk(c.id, depth + 1)
+                    }
+                }
+                walk(null, 0)
+            } else {
+                for (e in t.all()) {
+                    val p = t.path(e)
+                    if (listOf(p, e.user, e.memo).any { it.lowercase().contains(q) }) {
+                        out += Row(e, 0, false, t.chain(e).dropLast(1).joinToString(" > ") { it.name })
+                    }
+                }
             }
             rows = out
             notifyDataSetChanged()
         }
 
         override fun getCount() = rows.size
-        override fun getItem(p: Int) = rows[p]
+        override fun getItem(p: Int): Row = rows[p]
         override fun getItemId(p: Int) = p.toLong()
-        override fun getViewTypeCount() = 2
-        override fun getItemViewType(p: Int) = if (rows[p] is String) 0 else 1
-        override fun isEnabled(p: Int) = rows[p] is Entry
 
         override fun getView(p: Int, cv: View?, parent: ViewGroup): View {
             val r = rows[p]
-            if (r is String) {
-                val t = (cv as? TextView) ?: text("", 14f, true, BLUE).apply { setPadding(px(18), px(16), px(18), px(4)) }
-                t.text = r
-                return t
-            }
-            val e = r as Entry
-            val f = (cv as? FrameLayout) ?: FrameLayout(this@MainActivity).apply {
-                setPadding(px(12), px(3), px(12), px(3))
+            val e = r.e
+            val holder = (cv as? FrameLayout) ?: FrameLayout(this@MainActivity).apply {
                 addView(LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(px(16), px(12), px(16), px(12))
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                     background = GradientDrawable().apply { cornerRadius = 10 * dp; setColor(Color.WHITE) }
-                    addView(text("", 16f, true))
-                    addView(text("", 13f, color = GRAY))
+                    addView(text("", 15f, true, GRAY).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(px(26), ViewGroup.LayoutParams.WRAP_CONTENT))
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(text("", 16f, true))
+                        addView(text("", 12f, color = GRAY))
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(text("", 11f, true, 0xFFB45309.toInt()).apply { setPadding(px(6), 0, px(6), 0) })
+                    addView(text("⋯", 22f, true, GRAY).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(px(48), px(44)))
                 })
             }
-            val v = f.getChildAt(0) as LinearLayout
-            (v.getChildAt(0) as TextView).text = e.name
-            (v.getChildAt(1) as TextView).text = e.user.ifBlank { "(아이디 없음)" }
-            return f
+            val card = holder.getChildAt(0) as LinearLayout
+            holder.setPadding(px(10 + 18 * r.depth), px(3), px(10), px(3))
+            card.setPadding(px(4), px(8), 0, px(8))
+            val arrow = card.getChildAt(0) as TextView
+            val col = card.getChildAt(1) as LinearLayout
+            val tag = card.getChildAt(2) as TextView
+            val more = card.getChildAt(3) as TextView
+            arrow.text = if (r.hasKids) (if (e.id in expanded) "▾" else "▸") else ""
+            val title = col.getChildAt(0) as TextView
+            title.text = e.name
+            title.textSize = if (r.depth == 0 && r.path == null) 17f else 15.5f
+            val sub = col.getChildAt(1) as TextView
+            val creds = e.user.isNotEmpty() || e.pw.isNotEmpty()
+            val subText = listOfNotNull(r.path?.takeIf { it.isNotEmpty() }, if (creds) "🔑 아이디·비번 있음" else null).joinToString("  ·  ")
+            sub.text = subText
+            sub.visibility = if (subText.isEmpty()) View.GONE else View.VISIBLE
+            tag.text = if (e.test) "시험" else ""
+            more.setOnClickListener { showDetail(e) }
+            return holder
         }
+    }
+
+    private fun onRowClick(r: Row) {
+        if (r.hasKids && query.isBlank()) {
+            if (!expanded.remove(r.e.id)) expanded += r.e.id
+            listAdapter?.refresh()
+        } else showDetail(r.e)
     }
 
     private fun showMenu(anchor: View) {
@@ -451,6 +529,8 @@ class MainActivity : Activity(), Box.Listener {
         m.menu.add(0, 2, 0, "엑셀 올리기 (목록 바꾸기)")
         m.menu.add(0, 3, 0, "마스터 비밀번호 바꾸기")
         if (bioAvailable()) m.menu.add(0, 4, 0, if (vault.hasBio) "지문으로 열기 끄기" else "지문으로 열기 켜기")
+        m.menu.add(0, 6, 0, "시험용 가짜 데이터 넣기")
+        if (vault.items.any { it.test }) m.menu.add(0, 7, 0, "시험용 가짜 데이터 지우기")
         m.menu.add(0, 5, 0, "지금 잠그기")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
@@ -461,6 +541,8 @@ class MainActivity : Activity(), Box.Listener {
                     vault.clearBio(); prefs.edit().putBoolean("bio_declined", true).apply(); toast("지문으로 열기를 껐어요")
                 } else enrollBio()
                 5 -> lockNow()
+                6 -> askTestData()
+                7 -> askRemoveTest()
             }
             true
         }
@@ -511,25 +593,41 @@ class MainActivity : Activity(), Box.Listener {
         stopBtn?.visibility = if (pending != null) View.VISIBLE else View.GONE
     }
 
+    /** 가려 둔 값. 누르면 이 창을 닫을 때까지 보인다. */
+    private fun secret(label: String, value: String): TextView {
+        val t = text(if (value.isEmpty()) "(없음)" else "●●●●●●  (누르면 보여요)", 18f)
+        if (value.isNotEmpty()) t.setOnClickListener { t.text = value; t.setTextIsSelectable(false) }
+        return t
+    }
+
     private fun showDetail(e: Entry) {
+        val t = Tree()
+        val up = t.chain(e).dropLast(1).joinToString(" > ") { it.name }
         val c = column(20)
-        c.add(text(e.site.ifBlank { "기타" }, 13f, color = BLUE), 0)
-        c.add(text(e.name, 20f, true), 2)
-        c.add(text("아이디", 13f, color = GRAY), 16)
-        c.add(text(e.user.ifBlank { "(없음)" }, 18f).apply { setTextIsSelectable(false) }, 2)
-        c.add(text("비밀번호", 13f, color = GRAY), 12)
-        c.add(text(if (e.pw.isEmpty()) "(없음)" else "••••••••", 18f), 2)
+        if (up.isNotEmpty()) c.add(text(up, 13f, color = BLUE), 0)
+        c.add(text(e.name + if (e.test) "  (시험)" else "", 20f, true), 2)
+        val creds = e.user.isNotEmpty() || e.pw.isNotEmpty()
+        if (creds) {
+            c.add(text("아이디", 13f, color = GRAY), 16)
+            c.add(secret("아이디", e.user), 2)
+            c.add(text("비밀번호", 13f, color = GRAY), 12)
+            c.add(secret("비밀번호", e.pw), 2)
+        }
         if (e.memo.isNotBlank()) {
             c.add(text("메모", 13f, color = GRAY), 12)
             c.add(text(e.memo, 15f), 2)
         }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val idBtn = button("아이디 입력", true) { sendEntry(e.user, "tab", "아이디") }.apply { isEnabled = e.user.isNotEmpty(); alpha = if (isEnabled) 1f else .4f }
-        val pwBtn = button("비번 입력", true) { sendEntry(e.pw, null, "비번") }.apply { isEnabled = e.pw.isNotEmpty(); alpha = if (isEnabled) 1f else .4f }
-        row.addView(idBtn, LinearLayout.LayoutParams(0, px(56), 1f).apply { rightMargin = px(6) })
-        row.addView(pwBtn, LinearLayout.LayoutParams(0, px(56), 1f).apply { leftMargin = px(6) })
-        c.add(row, 22)
-        c.add(text("아이디는 입력 뒤 Tab까지 눌러요. 엔터는 직접 눌러 주세요.", 13f, color = GRAY), 8)
+        if (creds) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val idBtn = button("아이디 입력", true) { sendEntry(e.user, "tab", "아이디") }.apply { isEnabled = e.user.isNotEmpty(); alpha = if (isEnabled) 1f else .4f }
+            val pwBtn = button("비번 입력", true) { sendEntry(e.pw, null, "비번") }.apply { isEnabled = e.pw.isNotEmpty(); alpha = if (isEnabled) 1f else .4f }
+            row.addView(idBtn, LinearLayout.LayoutParams(0, px(56), 1f).apply { rightMargin = px(6) })
+            row.addView(pwBtn, LinearLayout.LayoutParams(0, px(56), 1f).apply { leftMargin = px(6) })
+            c.add(row, 22)
+            c.add(text("아이디는 입력 뒤 Tab까지 눌러요. 엔터는 직접 눌러 주세요.", 13f, color = GRAY), 8)
+        } else {
+            c.add(text("아이디·비번이 없는 칸이에요. 고치기에서 넣을 수 있어요.", 13f, color = GRAY), 14)
+        }
         val st = text("", 14f, color = GRAY)
         detailStatus = st
         c.add(st, 10)
@@ -537,15 +635,20 @@ class MainActivity : Activity(), Box.Listener {
         stopBtn = stop
         c.add(stop, 4)
 
-        val d = AlertDialog.Builder(this).setView(ScrollView(this).apply { addView(c) })
+        lateinit var d: AlertDialog
+        val acts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        acts.addView(button("하위 추가") { d.dismiss(); showEdit(null, e.id) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        acts.addView(button("고치기") { d.dismiss(); showEdit(e, e.parent) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        acts.addView(button("지우기") { d.dismiss(); confirmDelete(e) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        c.add(acts, 16)
+
+        d = AlertDialog.Builder(this).setView(ScrollView(this).apply { addView(c) })
             .setPositiveButton("닫기", null)
-            .setNeutralButton("고치기") { _, _ -> showEdit(e) }
-            .setNegativeButton("지우기") { _, _ -> confirmDelete(e) }
             .create()
         d.setOnDismissListener { detailStatus = null; stopBtn = null }
         d.show()
         dialog = d
-        setDetailStatus(if (box.ready) "" else "상자와 연결이 안 돼 있어요")
+        if (creds) setDetailStatus(if (box.ready) "" else "상자와 연결이 안 돼 있어요")
     }
 
     private fun sendEntry(s: String, then: String?, label: String) {
@@ -602,27 +705,28 @@ class MainActivity : Activity(), Box.Listener {
     }
 
     private fun confirmDelete(e: Entry) {
-        dialog = AlertDialog.Builder(this).setMessage("'${e.name}' 을(를) 지울까요?")
+        val under = Tree().below(e)
+        val msg = "'${e.name}' 을(를) 지울까요?" + if (under.isNotEmpty()) "\n아래 칸 ${under.size}개도 같이 지워져요." else ""
+        dialog = AlertDialog.Builder(this).setMessage(msg)
             .setPositiveButton("지우기") { _, _ ->
-                vault.items.removeAll { it.id == e.id }; vault.save(); listAdapter?.refresh()
+                val gone = (under.map { it.id } + e.id).toHashSet()
+                vault.items.removeAll { it.id in gone }; vault.save(); listAdapter?.refresh()
             }
             .setNegativeButton("취소", null).show()
     }
 
-    private fun showEdit(e: Entry?) {
+    /** e 가 null 이면 parent 아래에 새 칸(parent 도 null 이면 새 현장). */
+    private fun showEdit(e: Entry?, parent: String?) {
+        val t = Tree()
+        val up = parent?.let { t.byId[it] }?.let { t.path(it) } ?: ""
         val c = column(20)
-        val sites = vault.items.map { it.site }.filter { it.isNotBlank() }.distinct().sortedWith(collator)
-        val site = AutoCompleteTextView(this).apply {
-            hint = "현장 (예: 양주)"; isSingleLine = true; threshold = 1
-            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, sites))
-            setText(e?.site ?: "")
-        }
-        val name = field("항목 (예: 녹취 서버 웹페이지)").apply { setText(e?.name ?: "") }
-        val user = field("아이디").apply {
+        if (up.isNotEmpty()) c.add(text("$up  아래", 13f, color = BLUE), 0)
+        val name = field(if (parent == null) "현장 이름 (예: 양주)" else "이름 (예: 녹취 서버)").apply { setText(e?.name ?: "") }
+        val user = field("아이디 (없어도 돼요)").apply {
             setText(e?.user ?: "")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
-        val pw = field("비밀번호", true).apply { setText(e?.pw ?: "") }
+        val pw = field("비밀번호 (없어도 돼요)", true).apply { setText(e?.pw ?: "") }
         val show = CheckBox(this).apply {
             text = "비밀번호 보이기"
             setOnCheckedChangeListener { _, on ->
@@ -632,8 +736,13 @@ class MainActivity : Activity(), Box.Listener {
             }
         }
         val memo = field("메모 (선택)").apply { setText(e?.memo ?: "") }
-        c.add(site, 0); c.add(name); c.add(user); c.add(pw); c.add(show, 0); c.add(memo)
-        val d = AlertDialog.Builder(this).setTitle(if (e == null) "새 항목" else "고치기").setView(ScrollView(this).apply { addView(c) })
+        c.add(name); c.add(user); c.add(pw); c.add(show, 0); c.add(memo)
+        val title = when {
+            e != null -> "고치기"
+            parent == null -> "새 현장"
+            else -> "새 하위 칸"
+        }
+        val d = AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { addView(c) })
             .setPositiveButton("저장", null).setNegativeButton("취소", null).create()
         d.setOnShowListener {
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -642,12 +751,16 @@ class MainActivity : Activity(), Box.Listener {
                 val p = pw.text.toString()
                 val bad = Box.badChar(u) ?: Box.badChar(p)
                 when {
-                    n.isEmpty() -> toast("항목 이름을 넣어 주세요")
+                    n.isEmpty() -> toast("이름을 넣어 주세요")
                     bad != null -> toast("아이디·비밀번호에 '$bad' 글자는 넣을 수 없어요(영문·숫자·기호만)")
                     u.length > 512 || p.length > 512 -> toast("512자보다 길어요")
                     else -> {
-                        if (e == null) vault.items += Entry(site = site.text.toString().trim(), name = n, user = u, pw = p, memo = memo.text.toString().trim())
-                        else { e.site = site.text.toString().trim(); e.name = n; e.user = u; e.pw = p; e.memo = memo.text.toString().trim() }
+                        if (e == null) {
+                            vault.items += Entry(parent = parent, name = n, user = u, pw = p, memo = memo.text.toString().trim())
+                            if (parent != null) expanded += parent
+                        } else {
+                            e.name = n; e.user = u; e.pw = p; e.memo = memo.text.toString().trim()
+                        }
                         vault.save()
                         listAdapter?.refresh()
                         d.dismiss()
@@ -657,6 +770,40 @@ class MainActivity : Activity(), Box.Listener {
         }
         d.show()
         dialog = d
+    }
+
+    // ================= 시험용 가짜 데이터 =================
+
+    private fun askTestData() {
+        val have = vault.items.count { it.test }
+        val msg = "현장 5곳 × 하위 15개 × 그 아래 5개, 모두 455칸을 지어낸 값으로 넣어요. " +
+            "'시험' 표시가 붙고, 메뉴의 '시험용 가짜 데이터 지우기'로 한 번에 지울 수 있어요." +
+            if (have > 0) "\n\n지금 있는 가짜 데이터 ${have}칸은 지우고 새로 넣어요." else ""
+        dialog = AlertDialog.Builder(this).setTitle("시험용 가짜 데이터 넣기").setMessage(msg)
+            .setPositiveButton("넣기") { _, _ ->
+                removeTest()
+                vault.items.addAll(TestData.make())
+                vault.save(); listAdapter?.refresh()
+                toast("가짜 데이터 455칸을 넣었어요")
+            }
+            .setNegativeButton("취소", null).show()
+    }
+
+    private fun askRemoveTest() {
+        val have = vault.items.count { it.test }
+        if (have == 0) { toast("가짜 데이터가 없어요"); return }
+        dialog = AlertDialog.Builder(this).setTitle("시험용 가짜 데이터 지우기")
+            .setMessage("'시험' 표시가 붙은 ${have}칸(그 아래 칸 포함)을 지울까요? 진짜 목록은 그대로예요.")
+            .setPositiveButton("지우기") { _, _ -> val n = removeTest(); vault.save(); listAdapter?.refresh(); toast("${n}칸을 지웠어요") }
+            .setNegativeButton("취소", null).show()
+    }
+
+    private fun removeTest(): Int {
+        val t = Tree()
+        val gone = HashSet<String>()
+        for (e in vault.items) if (e.test) { gone += e.id; t.below(e).forEach { gone += it.id } }
+        vault.items.removeAll { it.id in gone }
+        return gone.size
     }
 
     // ================= 연결 =================
@@ -713,17 +860,16 @@ class MainActivity : Activity(), Box.Listener {
 
     // ================= 엑셀 =================
 
-    private val header = arrayOf("현장", "항목", "아이디", "비번", "메모")
+    private val header = arrayOf("경로", "아이디", "비번", "메모", "시험")
 
     private fun startExport() {
         askPassword("엑셀로 내려받기", "마스터 비밀번호를 넣어 주세요. 파일도 이 비밀번호로 잠겨요(엑셀에서 열 때 입력).") { pw ->
             work("파일 만드는 중…", {
                 if (!vault.checkPw(pw)) throw OfficeCrypto.WrongPassword()
                 val rows = mutableListOf(header)
-                vault.items.sortedWith { a, b ->
-                    val s = collator.compare(a.site, b.site); if (s != 0) s else collator.compare(a.name, b.name)
-                }.forEach { rows.add(arrayOf(it.site, it.name, it.user, it.pw, it.memo)) }
-                OfficeCrypto.encrypt(Xlsx.write(rows, "비번", intArrayOf(12, 28, 20, 20, 30)), pw)
+                val t = Tree()
+                t.all().forEach { rows.add(arrayOf(t.path(it), it.user, it.pw, it.memo, if (it.test) "Y" else "")) }
+                OfficeCrypto.encrypt(Xlsx.write(rows, "비번", intArrayOf(44, 20, 20, 30, 6)), pw)
             }) { r ->
                 r.onSuccess { bytes ->
                     pendingExport = bytes
@@ -800,45 +946,71 @@ class MainActivity : Activity(), Box.Listener {
     private fun restoreWith(list: List<Entry>, pw: String) {
         if (pw.length < 4) { toast("비밀번호가 4자보다 짧아요"); return }
         work("복원하는 중…", { vault.create(pw, list) }) { r ->
-            r.onSuccess { toast("${list.size}개를 복원했어요"); afterCreate() }
+            r.onSuccess { toast("${list.size}칸을 복원했어요"); afterCreate() }
                 .onFailure { toast("복원하지 못했어요: ${it.message}") }
         }
     }
 
     private fun confirmReplace(list: List<Entry>) {
         val bad = list.count { Box.badChar(it.user) != null || Box.badChar(it.pw) != null }
-        val msg = "지금 목록 ${vault.items.size}개를 파일의 ${list.size}개로 바꿀까요? 지금 목록은 지워져요." +
+        val msg = "지금 목록 ${vault.items.size}칸을 파일의 ${list.size}칸으로 바꿀까요? 지금 목록은 지워져요." +
             if (bad > 0) "\n\n$bad 개는 한글 같은 칠 수 없는 글자가 있어 입력이 안 될 수 있어요." else ""
         dialog = AlertDialog.Builder(this).setTitle("엑셀 올리기").setMessage(msg)
             .setPositiveButton("바꾸기") { _, _ ->
                 vault.items.clear(); vault.items.addAll(list); vault.save(); listAdapter?.refresh()
-                toast("${list.size}개로 바꿨어요")
+                expanded.clear(); toast("${list.size}칸으로 바꿨어요")
             }
             .setNegativeButton("취소", null).show()
     }
 
-    /** 엑셀 줄 → 항목. 첫 줄 머리글을 알아보면 그 순서로, 아니면 A~E 순서(현장, 항목, 아이디, 비번, 메모). */
+    /**
+     * 엑셀 줄 → 나무 목록. 첫 줄 머리글을 알아본다.
+     * 1.1 형식: 경로("양주 > 녹취 서버 > 녹취"), 아이디, 비번, 메모, 시험.
+     * 1.0 형식: 현장, 항목, 아이디, 비번, 메모 → 경로 = 현장 > 항목.
+     * 머리글이 없으면 A~E 를 1.1 형식 순서로 본다.
+     */
     private fun parse(rows: List<Array<String>>): List<Entry> {
         if (rows.isEmpty()) return emptyList()
         val names = listOf(
+            listOf("경로", "위치", "path"),
             listOf("현장", "사이트", "site"),
             listOf("항목", "이름", "서버", "name"),
             listOf("아이디", "id", "계정", "user", "사용자"),
             listOf("비번", "비밀번호", "암호", "pw", "password"),
             listOf("메모", "비고", "memo", "note"),
+            listOf("시험", "test"),
         )
         val first = rows[0].map { it.trim().lowercase().replace(" ", "") }
-        val idx = IntArray(5) { -1 }
-        for (k in 0 until 5) idx[k] = first.indexOfFirst { h -> names[k].any { h == it } }
+        val idx = IntArray(names.size) { k -> first.indexOfFirst { h -> names[k].any { h == it } } }
         val hasHeader = idx.count { it >= 0 } >= 2
-        if (!hasHeader) for (k in 0 until 5) idx[k] = k
-        val out = mutableListOf<Entry>()
+        if (!hasHeader) { idx.fill(-1); idx[0] = 0; idx[3] = 1; idx[4] = 2; idx[5] = 3; idx[6] = 4 }
+        val out = ArrayList<Entry>()
+        val find = HashMap<String, Entry>()   // "부모id/이름" → 칸
+        fun node(parent: Entry?, name: String, test: Boolean): Entry {
+            val key = (parent?.id ?: "") + "/" + name
+            return find.getOrPut(key) { Entry(parent = parent?.id, name = name, test = test).also { out += it } }
+        }
         for (r in rows.drop(if (hasHeader) 1 else 0)) {
             fun col(k: Int) = idx[k].let { if (it in r.indices) r[it] else "" }
-            val e = Entry(site = col(0).trim(), name = col(1).trim(), user = col(2), pw = col(3), memo = col(4).trim())
-            if (e.name.isEmpty() && e.user.isEmpty() && e.pw.isEmpty()) continue
-            if (e.name.isEmpty()) e.name = e.user.ifEmpty { "이름 없음" }
-            out += e
+            val parts = (if (idx[0] >= 0) col(0).split(">") else listOf(col(1), col(2)))
+                .map { it.trim() }.filter { it.isNotEmpty() }
+            val user = col(3); val pw = col(4); val memo = col(5).trim()
+            val test = col(6).trim().lowercase().let { it == "y" || it == "o" || it == "1" || it == "예" }
+            if (parts.isEmpty()) {
+                if (user.isEmpty() && pw.isEmpty()) continue
+            }
+            val path = parts.ifEmpty { listOf(user.ifEmpty { "이름 없음" }) }
+            var parent: Entry? = null
+            for (n in path.dropLast(1)) parent = node(parent, n, test)
+            var last = node(parent, path.last(), test)
+            if ((last.user.isNotEmpty() || last.pw.isNotEmpty()) && (user.isNotEmpty() || pw.isNotEmpty())) {
+                // 같은 경로가 또 나오면 이름이 같은 칸을 하나 더 만든다
+                last = Entry(parent = parent?.id, name = path.last(), test = test).also { out += it }
+            }
+            if (user.isNotEmpty()) last.user = user
+            if (pw.isNotEmpty()) last.pw = pw
+            if (memo.isNotEmpty()) last.memo = memo
+            if (test) last.test = true
         }
         return out
     }

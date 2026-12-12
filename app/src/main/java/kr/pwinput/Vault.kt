@@ -19,13 +19,15 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+/** 목록의 한 칸. parent 가 null 이면 맨 위(현장). 어느 단계든 아이디·비번을 가질 수 있다. test 는 시험용 가짜 데이터 표시. */
 data class Entry(
     val id: String = UUID.randomUUID().toString(),
-    var site: String,
+    var parent: String? = null,
     var name: String,
-    var user: String,
-    var pw: String,
+    var user: String = "",
+    var pw: String = "",
     var memo: String = "",
+    var test: Boolean = false,
 )
 
 /**
@@ -82,10 +84,11 @@ class Vault(ctx: Context) {
         val k = key ?: return
         val arr = JSONArray()
         for (e in items) arr.put(JSONObject().apply {
-            put("id", e.id); put("site", e.site); put("name", e.name)
+            put("id", e.id); put("parent", e.parent ?: JSONObject.NULL); put("name", e.name)
             put("user", e.user); put("pw", e.pw); put("memo", e.memo)
+            if (e.test) put("test", true)
         })
-        val plain = JSONObject().put("v", 1).put("items", arr).toString().toByteArray(Charsets.UTF_8)
+        val plain = JSONObject().put("v", 2).put("items", arr).toString().toByteArray(Charsets.UTF_8)
         val iv = ByteArray(12).also { rnd.nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, iv))
@@ -102,14 +105,32 @@ class Vault(ctx: Context) {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, all, 0, 12))
         val plain = c.doFinal(all, 12, all.size - 12)
-        val arr = JSONObject(String(plain, Charsets.UTF_8)).optJSONArray("items") ?: JSONArray()
+        val root = JSONObject(String(plain, Charsets.UTF_8))
         plain.fill(0)
+        val arr = root.optJSONArray("items") ?: JSONArray()
         items.clear()
+        if (root.optInt("v", 1) < 2) {
+            // 1.0 목록(현장 + 항목) → 현장을 맨 위 칸으로 만들고 항목을 그 아래로
+            val sites = LinkedHashMap<String, Entry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val site = o.optString("site").trim().ifEmpty { "기타" }
+                val top = sites.getOrPut(site) { Entry(name = site).also { items += it } }
+                items += Entry(
+                    o.optString("id", UUID.randomUUID().toString()), top.id, o.optString("name"),
+                    o.optString("user"), o.optString("pw"), o.optString("memo"),
+                )
+            }
+            save()
+            return
+        }
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             items += Entry(
-                o.optString("id", UUID.randomUUID().toString()), o.optString("site"), o.optString("name"),
-                o.optString("user"), o.optString("pw"), o.optString("memo"),
+                o.optString("id", UUID.randomUUID().toString()),
+                if (o.isNull("parent")) null else o.optString("parent"),
+                o.optString("name"), o.optString("user"), o.optString("pw"), o.optString("memo"),
+                o.optBoolean("test", false),
             )
         }
     }
