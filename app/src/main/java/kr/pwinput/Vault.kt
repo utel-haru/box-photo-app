@@ -43,6 +43,9 @@ class Vault(ctx: Context) {
     private var key: ByteArray? = null
     val items = mutableListOf<Entry>()
 
+    /** 금고 파일이나 마스터 비밀번호가 바뀔 때마다 부른다(드라이브 자동 백업용). */
+    var onSaved: (() -> Unit)? = null
+
     val exists get() = prefs.contains("pw_ct") && file.exists()
     val unlocked get() = key != null
     val hasBio get() = prefs.contains("bio_ct")
@@ -71,6 +74,7 @@ class Vault(ctx: Context) {
         val k = key ?: return false
         if (!checkPw(old)) return false
         wrapPw(k, new)
+        onSaved?.invoke()
         return true
     }
 
@@ -97,42 +101,109 @@ class Vault(ctx: Context) {
         val tmp = File(file.parentFile, "vault.tmp")
         tmp.writeBytes(iv + ct)
         if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+        onSaved?.invoke()
     }
 
     private fun load() {
         val k = key ?: return
-        val all = file.readBytes()
+        val (list, old) = parse(decrypt(k, file.readBytes()))
+        items.clear(); items.addAll(list)
+        if (old) save()
+    }
+
+    private fun decrypt(k: ByteArray, all: ByteArray): ByteArray {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, all, 0, 12))
-        val plain = c.doFinal(all, 12, all.size - 12)
+        return c.doFinal(all, 12, all.size - 12)
+    }
+
+    /** 금고 안 JSON → 목록. 1.0 형식(현장 + 항목)이면 현장을 맨 위 칸으로 바꾸고 true 도 같이 돌려준다. */
+    private fun parse(plain: ByteArray): Pair<List<Entry>, Boolean> {
         val root = JSONObject(String(plain, Charsets.UTF_8))
         plain.fill(0)
         val arr = root.optJSONArray("items") ?: JSONArray()
-        items.clear()
+        val out = mutableListOf<Entry>()
         if (root.optInt("v", 1) < 2) {
-            // 1.0 목록(현장 + 항목) → 현장을 맨 위 칸으로 만들고 항목을 그 아래로
             val sites = LinkedHashMap<String, Entry>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val site = o.optString("site").trim().ifEmpty { "기타" }
-                val top = sites.getOrPut(site) { Entry(name = site).also { items += it } }
-                items += Entry(
+                val top = sites.getOrPut(site) { Entry(name = site).also { out += it } }
+                out += Entry(
                     o.optString("id", UUID.randomUUID().toString()), top.id, o.optString("name"),
                     o.optString("user"), o.optString("pw"), o.optString("memo"),
                 )
             }
-            save()
-            return
+            return out to true
         }
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            items += Entry(
+            out += Entry(
                 o.optString("id", UUID.randomUUID().toString()),
                 if (o.isNull("parent")) null else o.optString("parent"),
                 o.optString("name"), o.optString("user"), o.optString("pw"), o.optString("memo"),
                 o.optBoolean("test", false),
             )
         }
+        return out to false
+    }
+
+    // ---- 드라이브 백업 파일 ----
+    // 백업 파일 = 마스터 비밀번호로 감싼 데이터 키 + 암호화된 금고 그대로. 비밀번호 없이는 읽을 수 없다.
+
+    /** 지금 저장된 금고를 백업 파일 글자로. 잠겨 있어도 만들 수 있다. */
+    fun exportBlob(): String? {
+        if (!exists) return null
+        return JSONObject().put("app", "pwinput").put("v", 1)
+            .put("salt", prefs.getString("pw_salt", "")).put("iter", prefs.getInt("pw_iter", ITER))
+            .put("iv", prefs.getString("pw_iv", "")).put("ct", prefs.getString("pw_ct", ""))
+            .put("data", b64(file.readBytes())).toString()
+    }
+
+    /** 백업 파일을 그 파일의 비밀번호로 열어 목록을 돌려준다. 비밀번호가 틀리면 WrongBackupPw. */
+    fun openBlob(blob: String, master: String): List<Entry> {
+        val k = blobKey(blob, master) ?: throw WrongBackupPw()
+        try {
+            val data = unb64(JSONObject(blob).getString("data"))
+            return parse(decrypt(k, data)).first
+        } finally {
+            k.fill(0)
+        }
+    }
+
+    /** 백업 파일의 비밀번호만 바꾼 새 백업 파일. 예전 비밀번호가 맞지 않으면 null. */
+    fun rewrapBlob(blob: String, old: String, new: String): String? {
+        val k = blobKey(blob, old) ?: return null
+        try {
+            val o = JSONObject(blob)
+            val w = wrap(k, new)
+            o.put("salt", w[0]).put("iter", ITER).put("iv", w[1]).put("ct", w[2])
+            return o.toString()
+        } finally {
+            k.fill(0)
+        }
+    }
+
+    private fun blobKey(blob: String, master: String): ByteArray? {
+        val o = try { JSONObject(blob) } catch (e: Exception) { throw BadBackup() }
+        if (o.optString("app") != "pwinput") throw BadBackup()
+        return try {
+            unwrap(master, unb64(o.getString("salt")), o.optInt("iter", ITER), unb64(o.getString("iv")), unb64(o.getString("ct")))
+        } catch (e: IllegalArgumentException) {
+            throw BadBackup()
+        } catch (e: org.json.JSONException) {
+            throw BadBackup()
+        }
+    }
+
+    class WrongBackupPw : Exception("암호가 맞지 않음")
+    class BadBackup : Exception("이 앱의 백업 파일이 아님")
+
+    /** 지금 마스터 비밀번호 그대로, 목록만 백업 내용으로 바꾼다. */
+    fun replaceAll(list: List<Entry>) {
+        if (key == null) return
+        items.clear(); items.addAll(list)
+        save()
     }
 
     // ---- 마스터 비밀번호 ----
@@ -142,24 +213,20 @@ class Vault(ctx: Context) {
         return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded.also { spec.clearPassword() }
     }
 
-    private fun wrapPw(k: ByteArray, master: String) {
+    /** [salt, iv, ct] (base64) */
+    private fun wrap(k: ByteArray, master: String): Array<String> {
         val salt = ByteArray(16).also { rnd.nextBytes(it) }
-        val iter = ITER
-        val kk = kek(master, salt, iter)
+        val kk = kek(master, salt, ITER)
         val iv = ByteArray(12).also { rnd.nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(kk, "AES"), GCMParameterSpec(128, iv))
         val ct = c.doFinal(k)
         kk.fill(0)
-        prefs.edit().putString("pw_salt", b64(salt)).putInt("pw_iter", iter)
-            .putString("pw_iv", b64(iv)).putString("pw_ct", b64(ct)).commit()
+        return arrayOf(b64(salt), b64(iv), b64(ct))
     }
 
-    private fun unwrapPw(master: String): ByteArray? {
-        val salt = unb64(prefs.getString("pw_salt", null) ?: return null)
-        val iv = unb64(prefs.getString("pw_iv", null) ?: return null)
-        val ct = unb64(prefs.getString("pw_ct", null) ?: return null)
-        val kk = kek(master, salt, prefs.getInt("pw_iter", ITER))
+    private fun unwrap(master: String, salt: ByteArray, iter: Int, iv: ByteArray, ct: ByteArray): ByteArray? {
+        val kk = kek(master, salt, iter)
         return try {
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, SecretKeySpec(kk, "AES"), GCMParameterSpec(128, iv))
@@ -169,6 +236,19 @@ class Vault(ctx: Context) {
         } finally {
             kk.fill(0)
         }
+    }
+
+    private fun wrapPw(k: ByteArray, master: String) {
+        val w = wrap(k, master)
+        prefs.edit().putString("pw_salt", w[0]).putInt("pw_iter", ITER)
+            .putString("pw_iv", w[1]).putString("pw_ct", w[2]).commit()
+    }
+
+    private fun unwrapPw(master: String): ByteArray? {
+        val salt = unb64(prefs.getString("pw_salt", null) ?: return null)
+        val iv = unb64(prefs.getString("pw_iv", null) ?: return null)
+        val ct = unb64(prefs.getString("pw_ct", null) ?: return null)
+        return unwrap(master, salt, prefs.getInt("pw_iter", ITER), iv, ct)
     }
 
     // ---- 지문 ----

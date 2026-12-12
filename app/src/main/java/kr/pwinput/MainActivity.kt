@@ -76,6 +76,7 @@ class MainActivity : Activity(), Box.Listener {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         vault = Vault(this)
+        vault.onSaved = { main.post { markDirty() } }
         box = Box(this, this)
         showStart()
     }
@@ -89,12 +90,17 @@ class MainActivity : Activity(), Box.Listener {
             startBox()
         }
         stoppedAt = 0
+        if (syncUrl.isNotEmpty() && prefs.getBoolean("sync_dirty", false)) {
+            main.removeCallbacks(syncRun); main.postDelayed(syncRun, 3_000)
+        }
     }
 
     override fun onStop() {
         super.onStop()
         stoppedAt = SystemClock.elapsedRealtime()
         main.postDelayed(stopBox, 60_000)
+        // 앱을 내리면 기다리지 않고 바로 올린다
+        if (prefs.getBoolean("sync_dirty", false)) syncNow(false)
     }
 
     override fun onDestroy() {
@@ -204,15 +210,16 @@ class MainActivity : Activity(), Box.Listener {
 
     private fun showSetup() {
         val c = column(24)
-        c.add(text("비번 입력", 26f, true), 24)
+        c.add(text("현장 메모", 26f, true), 24)
         c.add(text("처음 한 번, 이 앱을 여는 마스터 비밀번호를 정해 주세요. 엑셀 내려받기·백업 파일의 열기 암호도 이 비밀번호예요.", 15f, color = GRAY), 12)
-        val p1 = field("마스터 비밀번호(4자 이상)", true)
+        val p1 = field("마스터 비밀번호 (길게, 문장도 돼요)", true)
         val p2 = field("한 번 더", true)
         c.add(p1, 20); c.add(p2)
         c.add(button("새로 시작", true) {
             val a = p1.text.toString()
             when {
                 a.length < 4 -> toast("4자 이상으로 정해 주세요")
+                a.length > MAX_PW -> toast("${MAX_PW}자까지 돼요")
                 a != p2.text.toString() -> toast("두 번 넣은 비밀번호가 달라요")
                 else -> work("만드는 중…", { vault.create(a, emptyList()) }) { r ->
                     r.onSuccess { afterCreate() }.onFailure { toast("만들지 못했어요: ${it.message}") }
@@ -220,7 +227,8 @@ class MainActivity : Activity(), Box.Listener {
             }
         }, 16)
         c.add(text("다른 폰에서 쓰던 백업이 있으면", 14f, color = GRAY), 32)
-        c.add(button("백업 파일에서 복원") { pick("restore") }, 6)
+        c.add(button("드라이브 백업에서 복원") { setupFromDrive() }, 6)
+        c.add(button("엑셀 파일에서 복원") { pick("restore") }, 6)
         setScreen(c)
     }
 
@@ -239,7 +247,7 @@ class MainActivity : Activity(), Box.Listener {
 
     private fun showLock() {
         val c = column(24)
-        c.add(text("비번 입력", 26f, true), 40)
+        c.add(text("현장 메모", 26f, true), 40)
         c.add(text("잠겨 있어요", 15f, color = GRAY), 6)
         if (vault.hasBio) {
             c.add(button("지문으로 열기", true) { unlockBio() }, 24)
@@ -318,7 +326,7 @@ class MainActivity : Activity(), Box.Listener {
             toast("지문 정보가 바뀌어서 이번엔 마스터 비밀번호로 열어 주세요")
             showLock(); return
         }
-        prompt("비번 입력 열기", c) { done ->
+        prompt("현장 메모 열기", c) { done ->
             if (vault.finishUnlock(done)) showMain() else toast("열지 못했어요. 마스터 비밀번호로 열어 주세요")
         }
     }
@@ -334,7 +342,7 @@ class MainActivity : Activity(), Box.Listener {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(px(16), px(12), px(8), px(4))
         }
-        bar.addView(text("비번 입력", 20f, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(text("현장 메모", 20f, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val sv = StatusView(this).apply { set(box.phone, box.pc); setOnClickListener { showConnDialog() } }
         statusView = sv
         bar.addView(sv)
@@ -374,6 +382,8 @@ class MainActivity : Activity(), Box.Listener {
         listAdapter = ad
         lv.adapter = ad
         lv.setOnItemClickListener { _, _, pos, _ -> onRowClick(ad.getItem(pos)) }
+        // 길게 누르면 그 칸 창(하위 추가·고치기·지우기)
+        lv.setOnItemLongClickListener { _, _, pos, _ -> showDetail(ad.getItem(pos).e); true }
         frame.addView(lv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val empty = text("아직 목록이 없어요.\n+ 로 현장을 만들거나, ⋮ 메뉴의 '엑셀 올리기'로 한꺼번에 넣어 주세요.", 15f, color = GRAY).apply {
             gravity = Gravity.CENTER; setPadding(px(30), px(60), px(30), 0)
@@ -442,7 +452,14 @@ class MainActivity : Activity(), Box.Listener {
         }
     }
 
-    private data class Row(val e: Entry, val depth: Int, val hasKids: Boolean, val path: String?)
+    /**
+     * 목록 한 줄. self 는 펼친 칸 바로 아래에 보이는 "그 칸 자신의 아이디·비번" 줄.
+     * guides[i] 는 i 단계 세로줄을 이 줄에서도 이어 그릴지, last 는 형제 중 마지막인지(└ 모양).
+     */
+    private class Row(
+        val e: Entry, val depth: Int, val hasKids: Boolean, val path: String?,
+        val self: Boolean = false, val guides: BooleanArray = BooleanArray(0), val last: Boolean = true,
+    )
 
     private inner class EntryAdapter : BaseAdapter() {
         private var rows: List<Row> = emptyList()
@@ -452,14 +469,19 @@ class MainActivity : Activity(), Box.Listener {
             val q = query.trim().lowercase()
             val out = ArrayList<Row>()
             if (q.isEmpty()) {
-                fun walk(id: String?, depth: Int) {
-                    for (c in t.children(id)) {
+                fun walk(id: String?, depth: Int, guides: BooleanArray) {
+                    val kids = t.children(id)
+                    val owner = id?.let { t.byId[it] }
+                    val selfRow = owner != null && (owner.user.isNotEmpty() || owner.pw.isNotEmpty())
+                    if (selfRow) out += Row(owner!!, depth, false, null, true, guides, kids.isEmpty())
+                    kids.forEachIndexed { i, c ->
                         val k = t.children(c.id).isNotEmpty()
-                        out += Row(c, depth, k, null)
-                        if (k && c.id in expanded) walk(c.id, depth + 1)
+                        val last = i == kids.lastIndex
+                        out += Row(c, depth, k, null, false, guides, last)
+                        if (k && c.id in expanded) walk(c.id, depth + 1, if (depth > 0) guides + !last else guides)
                     }
                 }
-                walk(null, 0)
+                walk(null, 0, BooleanArray(0))
             } else {
                 for (e in t.all()) {
                     val p = t.path(e)
@@ -479,7 +501,7 @@ class MainActivity : Activity(), Box.Listener {
         override fun getView(p: Int, cv: View?, parent: ViewGroup): View {
             val r = rows[p]
             val e = r.e
-            val holder = (cv as? FrameLayout) ?: FrameLayout(this@MainActivity).apply {
+            val holder = (cv as? TreeRow) ?: TreeRow().apply {
                 addView(LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -491,34 +513,76 @@ class MainActivity : Activity(), Box.Listener {
                         addView(text("", 12f, color = GRAY))
                     }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                     addView(text("", 11f, true, 0xFFB45309.toInt()).apply { setPadding(px(6), 0, px(6), 0) })
-                    addView(text("⋯", 22f, true, GRAY).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(px(48), px(44)))
                 })
             }
+            holder.row = r
+            holder.invalidate()
             val card = holder.getChildAt(0) as LinearLayout
-            holder.setPadding(px(10 + 18 * r.depth), px(3), px(10), px(3))
-            card.setPadding(px(4), px(8), 0, px(8))
+            holder.setPadding(px(10 + INDENT * r.depth), px(3), px(10), px(3))
+            card.setPadding(px(4), px(if (r.self) 8 else 12), px(10), px(if (r.self) 8 else 12))
+            (card.background as GradientDrawable).setColor(Color.WHITE)
             val arrow = card.getChildAt(0) as TextView
             val col = card.getChildAt(1) as LinearLayout
             val tag = card.getChildAt(2) as TextView
-            val more = card.getChildAt(3) as TextView
-            arrow.text = if (r.hasKids) (if (e.id in expanded) "▾" else "▸") else ""
+            arrow.text = when {
+                r.self -> "•"
+                r.hasKids -> if (e.id in expanded) "▾" else "▸"
+                else -> ""
+            }
             val title = col.getChildAt(0) as TextView
             title.text = e.name
-            title.textSize = if (r.depth == 0 && r.path == null) 17f else 15.5f
+            title.textSize = when {
+                r.self -> 14.5f
+                r.depth == 0 && r.path == null -> 17f
+                else -> 15.5f
+            }
+            title.typeface = if (r.self) Typeface.DEFAULT else Typeface.DEFAULT_BOLD
             val sub = col.getChildAt(1) as TextView
-            val creds = e.user.isNotEmpty() || e.pw.isNotEmpty()
-            val subText = listOfNotNull(r.path?.takeIf { it.isNotEmpty() }, if (creds) "🔑 아이디·비번 있음" else null).joinToString("  ·  ")
+            val subText = r.path ?: ""
             sub.text = subText
             sub.visibility = if (subText.isEmpty()) View.GONE else View.VISIBLE
-            tag.text = if (e.test) "시험" else ""
-            more.setOnClickListener { showDetail(e) }
+            tag.text = ""
             return holder
         }
     }
 
+    /** 파일 탐색기처럼 위 칸에서 아래 칸으로 이어지는 선을 그리는 줄. */
+    private inner class TreeRow : FrameLayout(this@MainActivity) {
+        var row: Row? = null
+        private val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFB8C2CF.toInt(); strokeWidth = 1.5f * dp; style = android.graphics.Paint.Style.STROKE
+        }
+
+        init { setWillNotDraw(false) }
+
+        override fun onDraw(c: android.graphics.Canvas) {
+            super.onDraw(c)
+            val r = row ?: return
+            if (r.depth == 0) return
+            val h = height.toFloat()
+            val mid = h / 2f
+            fun colX(i: Int) = (10 + INDENT * i + 17) * dp
+            for (i in 0 until r.depth - 1) {
+                if (i < r.guides.size && r.guides[i]) c.drawLine(colX(i), 0f, colX(i), h, line)
+            }
+            val x = colX(r.depth - 1)
+            c.drawLine(x, 0f, x, if (r.last) mid else h, line)
+            c.drawLine(x, mid, (10 + INDENT * r.depth) * dp, mid, line)
+        }
+    }
+
     private fun onRowClick(r: Row) {
-        if (r.hasKids && query.isBlank()) {
-            if (!expanded.remove(r.e.id)) expanded += r.e.id
+        if (!r.self && r.hasKids && query.isBlank()) {
+            if (!expanded.remove(r.e.id)) {
+                // 한 번에 하나만 펼침: 같은 단계에서 펼쳐져 있던 칸(과 그 아래)은 접는다
+                val t = Tree()
+                for (sib in t.children(r.e.parent?.takeIf { t.byId.containsKey(it) })) {
+                    if (sib.id != r.e.id && expanded.remove(sib.id)) t.below(sib).forEach { expanded.remove(it.id) }
+                }
+                expanded += r.e.id
+            } else {
+                Tree().below(r.e).forEach { expanded.remove(it.id) }
+            }
             listAdapter?.refresh()
         } else showDetail(r.e)
     }
@@ -527,6 +591,8 @@ class MainActivity : Activity(), Box.Listener {
         val m = PopupMenu(this, anchor)
         m.menu.add(0, 1, 0, "엑셀로 내려받기 (백업)")
         m.menu.add(0, 2, 0, "엑셀 올리기 (목록 바꾸기)")
+        m.menu.add(0, 8, 0, if (syncUrl.isEmpty()) "드라이브 자동 백업 켜기" else "드라이브 자동 백업 (켜짐)")
+        if (syncUrl.isNotEmpty()) m.menu.add(0, 9, 0, "드라이브 백업에서 되돌리기")
         m.menu.add(0, 3, 0, "마스터 비밀번호 바꾸기")
         if (bioAvailable()) m.menu.add(0, 4, 0, if (vault.hasBio) "지문으로 열기 끄기" else "지문으로 열기 켜기")
         m.menu.add(0, 6, 0, "시험용 가짜 데이터 넣기")
@@ -543,6 +609,8 @@ class MainActivity : Activity(), Box.Listener {
                 5 -> lockNow()
                 6 -> askTestData()
                 7 -> askRemoveTest()
+                8 -> showSyncSettings()
+                9 -> restoreFromDrive()
             }
             true
         }
@@ -552,20 +620,25 @@ class MainActivity : Activity(), Box.Listener {
     private fun changeMaster() {
         val c = column(20)
         val o = field("지금 비밀번호", true)
-        val n1 = field("새 비밀번호(4자 이상)", true)
+        val n1 = field("새 비밀번호 (길게, 문장도 돼요)", true)
         val n2 = field("새 비밀번호 한 번 더", true)
         c.add(o, 0); c.add(n1); c.add(n2)
-        c.add(text("예전에 내려받은 엑셀·백업 파일은 예전 비밀번호로 열려요.", 13f, color = GRAY), 10)
+        c.add(text(if (syncUrl.isNotEmpty()) "드라이브 백업도 새 비밀번호로 바꿔요. 예전에 폰으로 내려받은 엑셀 파일은 예전 비밀번호로 열려요."
+            else "예전에 내려받은 엑셀 파일은 예전 비밀번호로 열려요.", 13f, color = GRAY), 10)
         dialog = AlertDialog.Builder(this).setTitle("마스터 비밀번호 바꾸기").setView(c)
             .setPositiveButton("바꾸기") { _, _ ->
                 val a = n1.text.toString()
                 when {
                     a.length < 4 -> toast("4자 이상으로 정해 주세요")
+                    a.length > MAX_PW -> toast("${MAX_PW}자까지 돼요")
                     a != n2.text.toString() -> toast("새 비밀번호 두 개가 달라요")
                     else -> {
                         val old = o.text.toString()
                         work("바꾸는 중…", { vault.changePw(old, a) }) { r ->
-                            toast(if (r.getOrNull() == true) "바꿨어요" else "지금 비밀번호가 맞지 않아요")
+                            if (r.getOrNull() == true) {
+                                toast("바꿨어요")
+                                if (old != a) rekeyDrive(old, a)
+                            } else toast("지금 비밀번호가 맞지 않아요")
                         }
                     }
                 }
@@ -605,11 +678,11 @@ class MainActivity : Activity(), Box.Listener {
         val up = t.chain(e).dropLast(1).joinToString(" > ") { it.name }
         val c = column(20)
         if (up.isNotEmpty()) c.add(text(up, 13f, color = BLUE), 0)
-        c.add(text(e.name + if (e.test) "  (시험)" else "", 20f, true), 2)
+        c.add(text(e.name, 20f, true), 2)
         val creds = e.user.isNotEmpty() || e.pw.isNotEmpty()
         if (creds) {
             c.add(text("아이디", 13f, color = GRAY), 16)
-            c.add(secret("아이디", e.user), 2)
+            c.add(text(e.user.ifEmpty { "(없음)" }, 18f), 2)
             c.add(text("비밀번호", 13f, color = GRAY), 12)
             c.add(secret("비밀번호", e.pw), 2)
         }
@@ -777,7 +850,7 @@ class MainActivity : Activity(), Box.Listener {
     private fun askTestData() {
         val have = vault.items.count { it.test }
         val msg = "현장 5곳 × 하위 15개 × 그 아래 5개, 모두 455칸을 지어낸 값으로 넣어요. " +
-            "'시험' 표시가 붙고, 메뉴의 '시험용 가짜 데이터 지우기'로 한 번에 지울 수 있어요." +
+            "메뉴의 '시험용 가짜 데이터 지우기'로 가짜 데이터만 한 번에 지울 수 있어요." +
             if (have > 0) "\n\n지금 있는 가짜 데이터 ${have}칸은 지우고 새로 넣어요." else ""
         dialog = AlertDialog.Builder(this).setTitle("시험용 가짜 데이터 넣기").setMessage(msg)
             .setPositiveButton("넣기") { _, _ ->
@@ -793,7 +866,7 @@ class MainActivity : Activity(), Box.Listener {
         val have = vault.items.count { it.test }
         if (have == 0) { toast("가짜 데이터가 없어요"); return }
         dialog = AlertDialog.Builder(this).setTitle("시험용 가짜 데이터 지우기")
-            .setMessage("'시험' 표시가 붙은 ${have}칸(그 아래 칸 포함)을 지울까요? 진짜 목록은 그대로예요.")
+            .setMessage("가짜 데이터 ${have}칸(그 아래 칸 포함)을 지울까요? 진짜 목록은 그대로예요.")
             .setPositiveButton("지우기") { _, _ -> val n = removeTest(); vault.save(); listAdapter?.refresh(); toast("${n}칸을 지웠어요") }
             .setNegativeButton("취소", null).show()
     }
@@ -856,6 +929,202 @@ class MainActivity : Activity(), Box.Listener {
         dialog = AlertDialog.Builder(this).setTitle("연결 상태").setView(c)
             .setPositiveButton("다시 연결") { _, _ -> if (hasBlePerms()) box.reconnect() else askBlePermissions() }
             .setNegativeButton("닫기", null).show()
+    }
+
+    // ================= 드라이브 자동 백업 =================
+    // 바뀔 때마다 20초 뒤(앱을 내리면 바로) 드라이브 "현장 메모 백업" 폴더에 날짜 붙은 새 파일로 올린다.
+    // 30일 지난 파일은 앱스 스크립트가 지운다. 파일은 마스터 비밀번호로 잠긴 금고 그대로다.
+
+    private val syncUrl get() = prefs.getString("sync_url", "") ?: ""
+    @Volatile private var syncing = false
+    private var saveGen = 0
+    private val syncRun = Runnable { syncNow(false) }
+
+    private fun markDirty() {
+        saveGen++
+        prefs.edit().putBoolean("sync_dirty", true).apply()
+        if (syncUrl.isEmpty()) return
+        main.removeCallbacks(syncRun)
+        main.postDelayed(syncRun, SYNC_DELAY_MS)
+    }
+
+    /** 바뀐 게 있으면(또는 force) 지금 올린다. 화면 스레드에서 부른다. */
+    private fun syncNow(force: Boolean, done: ((String?) -> Unit)? = null) {
+        main.removeCallbacks(syncRun)
+        val url = syncUrl
+        if (url.isEmpty() || syncing || (!force && !prefs.getBoolean("sync_dirty", false))) { done?.invoke(null); return }
+        val blob = vault.exportBlob() ?: run { done?.invoke(null); return }
+        val gen = saveGen
+        val name = "현장메모_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.KOREA).format(Date()) + ".bak"
+        syncing = true
+        Thread {
+            val err = try { Sync.save(url, name, blob); null } catch (e: Exception) { e.message ?: "실패" }
+            main.post {
+                syncing = false
+                val ed = prefs.edit()
+                if (err == null) {
+                    ed.putLong("sync_last", System.currentTimeMillis()).putString("sync_err", "")
+                    if (gen == saveGen) ed.putBoolean("sync_dirty", false)
+                } else {
+                    ed.putString("sync_err", err).putLong("sync_err_at", System.currentTimeMillis())
+                    main.postDelayed(syncRun, SYNC_RETRY_MS)
+                }
+                ed.apply()
+                if (err == null && gen != saveGen) main.postDelayed(syncRun, SYNC_DELAY_MS)
+                done?.invoke(err)
+            }
+        }.start()
+    }
+
+    private fun fmtTime(t: Long) = SimpleDateFormat("M월 d일 a h:mm", Locale.KOREA).format(Date(t))
+
+    private fun syncStatus(): String {
+        if (syncUrl.isEmpty()) return "꺼져 있어요"
+        val last = prefs.getLong("sync_last", 0)
+        val err = prefs.getString("sync_err", "") ?: ""
+        val sb = StringBuilder("켜져 있어요")
+        sb.append(if (last > 0) "\n마지막 백업: ${fmtTime(last)}" else "\n아직 올린 백업이 없어요")
+        if (err.isNotEmpty()) sb.append("\n최근 실패: $err (${fmtTime(prefs.getLong("sync_err_at", 0))}), 다시 시도해요")
+        else if (prefs.getBoolean("sync_dirty", false)) sb.append("\n올릴 변경이 남아 있어요")
+        return sb.toString()
+    }
+
+    private fun showSyncSettings() {
+        val c = column(20)
+        val st = text(syncStatus(), 14f, color = GRAY)
+        c.add(st, 0)
+        c.add(text("바뀔 때마다 드라이브 '현장 메모 백업' 폴더에 날짜별로 따로 저장하고, 30일 지난 것은 지워요. 파일은 마스터 비밀번호로 잠겨 있어요.", 13f, color = GRAY), 10)
+        val f = field("앱스 스크립트 웹 앱 주소 (https://script.google.com/…/exec)")
+        f.setText(syncUrl)
+        c.add(f, 12)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        row.addView(button("지금 백업") {
+            if (syncUrl.isEmpty()) { toast("먼저 주소를 넣고 저장해 주세요"); return@button }
+            st.text = "올리는 중…"
+            syncNow(true) { err -> st.text = syncStatus(); toast(if (err == null) "올렸어요" else "못 올렸어요: $err") }
+        }, lp)
+        if (syncUrl.isNotEmpty()) row.addView(button("끄기") {
+            prefs.edit().remove("sync_url").remove("sync_err").apply()
+            main.removeCallbacks(syncRun)
+            closeDialog(); toast("드라이브 자동 백업을 껐어요. 드라이브에 있는 백업은 그대로 있어요")
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = px(8) })
+        c.add(row, 12)
+        val d = AlertDialog.Builder(this).setTitle("드라이브 자동 백업").setView(ScrollView(this).apply { addView(c) })
+            .setPositiveButton("저장", null).setNegativeButton("닫기", null).create()
+        d.setOnShowListener {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val u = f.text.toString().trim()
+                if (!Sync.validUrl(u)) { toast("https://script.google.com/ 으로 시작하는 웹 앱 주소를 넣어 주세요"); return@setOnClickListener }
+                work("연결 확인 중…", { Sync.list(u) }) { r ->
+                    r.onSuccess { files ->
+                        prefs.edit().putString("sync_url", u).putString("sync_err", "").apply()
+                        d.dismiss()
+                        toast("연결됐어요 (드라이브 백업 ${files.size}개). 지금 목록을 바로 올려요")
+                        syncNow(true)
+                    }.onFailure { toast("연결하지 못했어요: ${it.message}") }
+                }
+            }
+        }
+        d.show()
+        dialog = d
+    }
+
+    /** 드라이브 백업 목록을 받아 하나 고르게 한다. */
+    private fun chooseBackup(url: String, title: String, picked: (Sync.Item) -> Unit) {
+        work("백업 목록 받는 중…", { Sync.list(url) }) { r ->
+            r.onSuccess { files ->
+                if (files.isEmpty()) { toast("드라이브에 백업이 아직 없어요"); return@onSuccess }
+                val labels = files.map { f ->
+                    (if (f.time > 0) SimpleDateFormat("yyyy-MM-dd (E) HH:mm:ss", Locale.KOREA).format(Date(f.time)) else f.name) +
+                        "   " + (f.size / 1024 + 1) + "KB"
+                }.toTypedArray()
+                dialog = AlertDialog.Builder(this).setTitle(title)
+                    .setItems(labels) { _, i -> picked(files[i]) }
+                    .setNegativeButton("취소", null).show()
+            }.onFailure { toast("목록을 받지 못했어요: ${it.message}") }
+        }
+    }
+
+    /** 고른 백업을 받아 그 백업의 비밀번호로 연다. */
+    private fun openBackup(url: String, item: Sync.Item, msg: String, opened: (List<Entry>, String) -> Unit) {
+        work("백업 받는 중…", { Sync.get(url, item.id) }) { r ->
+            r.onSuccess { blob ->
+                askPassword("백업 열기", msg) { pw ->
+                    work("여는 중…", { vault.openBlob(blob, pw) }) { r2 ->
+                        r2.onSuccess { opened(it, pw) }
+                            .onFailure { toast(if (it is Vault.WrongBackupPw) "비밀번호가 맞지 않아요" else (it.message ?: "열지 못했어요")) }
+                    }
+                }
+            }.onFailure { toast("받지 못했어요: ${it.message}") }
+        }
+    }
+
+    private fun backupLabel(item: Sync.Item) =
+        if (item.time > 0) SimpleDateFormat("M월 d일 a h:mm", Locale.KOREA).format(Date(item.time)) else item.name
+
+    /** 목록 화면 메뉴: 드라이브의 예전 백업으로 되돌리기. 마스터 비밀번호는 지금 것 그대로. */
+    private fun restoreFromDrive() {
+        val url = syncUrl
+        chooseBackup(url, "어느 때로 되돌릴까요?") { item ->
+            openBackup(url, item, "그 백업을 만들 때의 마스터 비밀번호를 넣어 주세요.") { list, _ ->
+                dialog = AlertDialog.Builder(this).setTitle("되돌리기")
+                    .setMessage("${backupLabel(item)} 백업(${list.size}칸)으로 바꿀까요? 지금 목록 ${vault.items.size}칸은 바뀌기 전 모습으로 드라이브에 따로 남아 있어요.")
+                    .setPositiveButton("되돌리기") { _, _ ->
+                        // 지금 모습이 드라이브에 없을 수 있으니 먼저 올려 둔다
+                        if (prefs.getBoolean("sync_dirty", false)) syncNow(false)
+                        vault.replaceAll(list); expanded.clear(); listAdapter?.refresh()
+                        toast("${backupLabel(item)} 백업으로 되돌렸어요")
+                    }
+                    .setNegativeButton("취소", null).show()
+            }
+        }
+    }
+
+    /** 처음 설정 화면: 드라이브 백업에서 복원. 그 백업의 비밀번호가 이 폰의 마스터 비밀번호가 된다. */
+    private fun setupFromDrive() {
+        val c = column(20)
+        c.add(text("쓰던 앱스 스크립트 웹 앱 주소를 넣어 주세요.", 14f, color = GRAY), 0)
+        val f = field("https://script.google.com/…/exec")
+        f.setText(syncUrl)
+        c.add(f)
+        dialog = AlertDialog.Builder(this).setTitle("드라이브 백업에서 복원").setView(c)
+            .setPositiveButton("다음") { _, _ ->
+                val u = f.text.toString().trim()
+                if (!Sync.validUrl(u)) { toast("https://script.google.com/ 으로 시작하는 주소를 넣어 주세요"); return@setPositiveButton }
+                chooseBackup(u, "어느 백업으로 복원할까요?") { item ->
+                    openBackup(u, item, "그 백업의 마스터 비밀번호를 넣어 주세요. 이 폰의 마스터 비밀번호도 이것으로 정해져요.") { list, pw ->
+                        prefs.edit().putString("sync_url", u).apply()
+                        restoreWith(list, pw)
+                    }
+                }
+            }
+            .setNegativeButton("취소", null).show()
+    }
+
+    /** 마스터 비밀번호를 바꾼 뒤: 드라이브의 예전 백업들도 새 비밀번호로 다시 잠근다. */
+    private fun rekeyDrive(old: String, new: String) {
+        val url = syncUrl
+        if (url.isEmpty()) return
+        Thread {
+            var done = 0; var skip = 0
+            val err = try {
+                for (f in Sync.list(url)) {
+                    val blob = try { Sync.get(url, f.id) } catch (e: Exception) { skip++; continue }
+                    val nb = try { vault.rewrapBlob(blob, old, new) } catch (e: Exception) { null }
+                    if (nb == null) { skip++; continue }   // 이미 새 비밀번호이거나 더 예전 비밀번호
+                    try { Sync.replace(url, f.id, nb); done++ } catch (e: Exception) { skip++ }
+                }
+                null
+            } catch (e: Exception) { e.message ?: "실패" }
+            main.post {
+                when {
+                    err != null -> toast("드라이브 백업을 새 비밀번호로 바꾸지 못했어요: $err. 예전 백업은 예전 비밀번호로 열려요")
+                    done > 0 -> toast("드라이브 백업 ${done}개도 새 비밀번호로 바꿨어요")
+                }
+                prefs.edit().putInt("rekey_skip", skip).apply()
+            }
+        }.start()
     }
 
     // ================= 엑셀 =================
@@ -1019,6 +1288,10 @@ class MainActivity : Activity(), Box.Listener {
         const val BLUE = 0xFF2563EB.toInt()
         const val GRAY = 0xFF6B7280.toInt()
         const val LOCK_AFTER_MS = 5 * 60_000L
+        const val SYNC_DELAY_MS = 20_000L
+        const val SYNC_RETRY_MS = 5 * 60_000L
+        const val MAX_PW = 200
+        const val INDENT = 26
         const val REQ_SAVE = 11
         const val REQ_OPEN = 12
         const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

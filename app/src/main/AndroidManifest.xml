@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 타이핑 상자와 블루투스로만 이야기함. 인터넷 권한 없음. -->
+    <!-- 타이핑 상자와는 블루투스로. 인터넷은 드라이브 자동 백업(사용자가 켠 경우, 암호화된 파일만)에만 쓴다. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
