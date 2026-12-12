@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 108dp 캔버스, 가운데 72dp 안에 열쇠 + 작은 키보드 줄 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 열쇠 머리 -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M42,32a12,12 0 1,1 -0.01,0zM42,38a6,6 0 1,0 0.01,0z" />
+    <!-- 열쇠 몸통과 이빨 -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M51,41L76,41L76,47L72,47L72,53L66,53L66,47L62,47L62,51L57,51L57,47L51,47z" />
+    <!-- 키보드 칸 -->
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.85"
+        android:pathData="M32,64h8v7h-8zM43,64h8v7h-8zM54,64h8v7h-8zM65,64h8v7h-8zM36,74h34v6h-34z" />
+</vector>
