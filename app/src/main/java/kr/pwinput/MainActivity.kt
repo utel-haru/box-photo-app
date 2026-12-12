@@ -406,8 +406,8 @@ class MainActivity : Activity(), Box.Listener {
             }
             val out = mutableListOf<Any>()
             list.groupBy { it.site.ifBlank { "기타" } }.toSortedMap(collator).forEach { (site, es) ->
-                out += site
-                out += es.sortedWith { a, b -> collator.compare(a.name, b.name) }
+                out.add(site)
+                out.addAll(es.sortedWith { a, b -> collator.compare(a.name, b.name) })
             }
             rows = out
             notifyDataSetChanged()
@@ -722,7 +722,7 @@ class MainActivity : Activity(), Box.Listener {
                 val rows = mutableListOf(header)
                 vault.items.sortedWith { a, b ->
                     val s = collator.compare(a.site, b.site); if (s != 0) s else collator.compare(a.name, b.name)
-                }.forEach { rows += arrayOf(it.site, it.name, it.user, it.pw, it.memo) }
+                }.forEach { rows.add(arrayOf(it.site, it.name, it.user, it.pw, it.memo)) }
                 OfficeCrypto.encrypt(Xlsx.write(rows, "비번", intArrayOf(12, 28, 20, 20, 30)), pw)
             }) { r ->
                 r.onSuccess { bytes ->
