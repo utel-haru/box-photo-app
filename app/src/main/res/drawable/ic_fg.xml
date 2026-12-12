@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 108dp 캔버스: 위 구름(인터넷) → 가운데 화살표 → 아래 상자 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M40,44a8,8 0 0,1 4,-15a11,11 0 0,1 21,2a7,7 0 0,1 3,13z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M51,47h6v8h5l-8,8l-8,-8h5z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.9"
+        android:pathData="M36,66h36v14h-36zM40,70h4v4h-4zM47,70h4v4h-4zM54,70h4v4h-4zM61,70h7v4h-7z" />
+</vector>
