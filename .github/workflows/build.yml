@@ -26,6 +26,7 @@ jobs:
         with:
           name: build-log
           path: build.log
+          retention-days: 1
       - name: Push APK to du-button-apk branch
         run: |
           mkdir -p /tmp/out && cp app/build/outputs/apk/release/app-release-unsigned.apk /tmp/out/du-button-unsigned.apk
