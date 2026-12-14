@@ -59,9 +59,6 @@ class MainActivity : Activity(), Box.Listener {
     private var statusView: StatusView? = null
     private var infoText: TextView? = null
     private var listAdapter: EntryAdapter? = null
-    private var listView: ListView? = null
-    private var searchField: EditText? = null
-    private var onMain = false
     private var query = ""
     private var dialog: Dialog? = null
     private var stoppedAt = 0L
@@ -69,6 +66,11 @@ class MainActivity : Activity(), Box.Listener {
     private var pickPurpose = ""
 
     private val stopBox = Runnable { box.stop() }
+
+    // 목록 화면일 때만 뒤로가기로 검색 지우기·한 단계씩 접기를 한다
+    private var onMain = false
+    private var mainList: ListView? = null
+    private var searchBox: EditText? = null
 
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
@@ -106,6 +108,44 @@ class MainActivity : Activity(), Box.Listener {
         if (prefs.getBoolean("sync_dirty", false)) syncNow(false)
     }
 
+    /**
+     * 뒤로가기 = 한 단계 앞으로. 목록 화면에서는 검색 글자 지우기 → 펼친 칸을 안쪽부터 하나씩 접기,
+     * 다 접힌 맨 위에서만 앱을 닫는다. 창(상세·고치기 등)은 창이 먼저 닫히고, 상세에서 연 창은 상세로 돌아간다.
+     */
+    @Deprecated("old api")
+    override fun onBackPressed() {
+        if (onMain && vault.unlocked) {
+            if (query.isNotEmpty()) { searchBox?.setText(""); return }
+            if (collapseOne()) return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
+    /** 펼쳐진 칸 중 가장 안쪽 하나를 접는다. 접을 게 없으면 false. */
+    private fun collapseOne(): Boolean {
+        if (expanded.isEmpty()) return false
+        val t = Tree()
+        val deepest = expanded.mapNotNull { t.byId[it] }.maxByOrNull { t.chain(it).size }
+        if (deepest == null) { expanded.clear(); return false }
+        expanded.remove(deepest.id)
+        t.below(deepest).forEach { expanded.remove(it.id) }
+        val ad = listAdapter ?: return true
+        ad.refresh()
+        val lv = mainList ?: return true
+        val i = ad.indexOf(deepest.id)
+        if (i >= 0 && (i < lv.firstVisiblePosition || i > lv.lastVisiblePosition)) lv.setSelection(i)
+        return true
+    }
+
+    /** 상세 창에서 연 창을 취소·뒤로가기로 닫으면 그 상세 창으로 돌아간다. */
+    private fun backToDetail(from: Entry?) {
+        if (from == null) return
+        main.post {
+            if (vault.unlocked && onMain && dialog?.isShowing != true && vault.items.any { it.id == from.id }) showDetail(from)
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         main.removeCallbacks(stopBox)
@@ -114,6 +154,7 @@ class MainActivity : Activity(), Box.Listener {
 
     private fun showStart() {
         closeDialog()
+        onMain = false
         when {
             !vault.exists -> showSetup()
             !vault.unlocked -> showLock()
@@ -172,7 +213,6 @@ class MainActivity : Activity(), Box.Listener {
     }
 
     private fun setScreen(v: View) {
-        onMain = false
         setContentView(ScrollView(this).apply { isFillViewport = true; addView(v) })
     }
 
@@ -213,6 +253,7 @@ class MainActivity : Activity(), Box.Listener {
     // ================= 처음 설정 =================
 
     private fun showSetup() {
+        onMain = false
         val c = column(24)
         c.add(text("현장 메모", 26f, true), 24)
         c.add(text("처음 한 번, 이 앱을 여는 마스터 비밀번호를 정해 주세요. 엑셀 내려받기·백업 파일의 열기 암호도 이 비밀번호예요.", 15f, color = GRAY), 12)
@@ -250,6 +291,7 @@ class MainActivity : Activity(), Box.Listener {
     // ================= 잠금 화면 =================
 
     private fun showLock() {
+        onMain = false
         val c = column(24)
         c.add(text("현장 메모", 26f, true), 40)
         c.add(text("잠겨 있어요", 15f, color = GRAY), 6)
@@ -339,6 +381,7 @@ class MainActivity : Activity(), Box.Listener {
 
     private fun showMain() {
         closeDialog()
+        onMain = true
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFFF5F7FA.toInt()) }
 
         val bar = LinearLayout(this).apply {
@@ -376,16 +419,16 @@ class MainActivity : Activity(), Box.Listener {
                 override fun afterTextChanged(s: Editable?) { query = s.toString(); listAdapter?.refresh() }
             })
         }
-        searchField = search
+        searchBox = search
         root.addView(search, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(px(12), px(6), px(12), px(6))
         })
 
         val frame = FrameLayout(this)
         val lv = ListView(this).apply { divider = null; clipToPadding = false; setPadding(0, 0, 0, px(90)) }
-        listView = lv
         val ad = EntryAdapter()
         listAdapter = ad
+        mainList = lv
         lv.adapter = ad
         lv.setOnItemClickListener { _, _, pos, _ -> onRowClick(ad.getItem(pos)) }
         // 길게 누르면 그 칸 창(하위 추가·고치기·지우기)
@@ -406,7 +449,6 @@ class MainActivity : Activity(), Box.Listener {
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
-        onMain = true
         ad.refresh()
         askBlePermissions()
     }
@@ -501,7 +543,7 @@ class MainActivity : Activity(), Box.Listener {
             notifyDataSetChanged()
         }
 
-        fun indexOf(id: String) = rows.indexOfFirst { !it.self && it.e.id == id }
+        fun indexOf(id: String) = rows.indexOfFirst { it.e.id == id && !it.self }
 
         override fun getCount() = rows.size
         override fun getItem(p: Int): Row = rows[p]
@@ -594,35 +636,6 @@ class MainActivity : Activity(), Box.Listener {
             }
             listAdapter?.refresh()
         } else showDetail(r.e)
-    }
-
-    /**
-     * 뒤로가기: 찾기 글자가 있으면 지우고, 펼친 칸이 있으면 가장 안쪽 것부터 한 단계씩 접는다.
-     * 더 접을 게 없을 때만 앱을 닫는다. (대화상자는 스스로 닫힌다)
-     */
-    @Deprecated("old api")
-    override fun onBackPressed() {
-        if (onMain && vault.unlocked) {
-            if (query.isNotEmpty()) {
-                searchField?.setText("")   // 글자 바뀜 감시가 query 와 목록을 다시 맞춘다
-                return
-            }
-            val t = Tree()
-            expanded.retainAll { t.byId.containsKey(it) }
-            val deepest = expanded.maxByOrNull { t.chain(t.byId.getValue(it)).size }
-            if (deepest != null) {
-                t.below(t.byId.getValue(deepest)).forEach { expanded.remove(it.id) }
-                expanded.remove(deepest)
-                listAdapter?.refresh()
-                // 방금 접은 칸이 화면에 보이게
-                val i = listAdapter?.indexOf(deepest) ?: -1
-                val lv = listView
-                if (i >= 0 && lv != null && (i < lv.firstVisiblePosition || i > lv.lastVisiblePosition)) lv.setSelection(i)
-                return
-            }
-        }
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
     }
 
     private fun showMenu(anchor: View) {
@@ -748,9 +761,9 @@ class MainActivity : Activity(), Box.Listener {
 
         lateinit var d: AlertDialog
         val acts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        acts.addView(button("하위 추가") { d.dismiss(); showEdit(null, e.id) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        acts.addView(button("고치기") { d.dismiss(); showEdit(e, e.parent) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        acts.addView(button("지우기") { d.dismiss(); confirmDelete(e) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        acts.addView(button("하위 추가") { d.dismiss(); showEdit(null, e.id, e) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        acts.addView(button("고치기") { d.dismiss(); showEdit(e, e.parent, e) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        acts.addView(button("지우기") { d.dismiss(); confirmDelete(e, e) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         c.add(acts, 16)
 
         d = AlertDialog.Builder(this).setView(ScrollView(this).apply { addView(c) })
@@ -815,19 +828,24 @@ class MainActivity : Activity(), Box.Listener {
         else -> "상자 오류: $e"
     }
 
-    private fun confirmDelete(e: Entry) {
+    private fun confirmDelete(e: Entry, from: Entry? = null) {
         val under = Tree().below(e)
         val msg = "'${e.name}' 을(를) 지울까요?" + if (under.isNotEmpty()) "\n아래 칸 ${under.size}개도 같이 지워져요." else ""
-        dialog = AlertDialog.Builder(this).setMessage(msg)
+        var done = false
+        val d = AlertDialog.Builder(this).setMessage(msg)
             .setPositiveButton("지우기") { _, _ ->
+                done = true
                 val gone = (under.map { it.id } + e.id).toHashSet()
                 vault.items.removeAll { it.id in gone }; vault.save(); listAdapter?.refresh()
             }
-            .setNegativeButton("취소", null).show()
+            .setNegativeButton("취소", null).create()
+        d.setOnDismissListener { if (!done) backToDetail(from) }
+        d.show()
+        dialog = d
     }
 
     /** e 가 null 이면 parent 아래에 새 칸(parent 도 null 이면 새 현장). */
-    private fun showEdit(e: Entry?, parent: String?) {
+    private fun showEdit(e: Entry?, parent: String?, from: Entry? = null) {
         val t = Tree()
         val up = parent?.let { t.byId[it] }?.let { t.path(it) } ?: ""
         val c = column(20)
@@ -853,8 +871,10 @@ class MainActivity : Activity(), Box.Listener {
             parent == null -> "새 현장"
             else -> "새 하위 칸"
         }
+        var saved = false
         val d = AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { addView(c) })
             .setPositiveButton("저장", null).setNegativeButton("취소", null).create()
+        d.setOnDismissListener { if (!saved) backToDetail(from) }
         d.setOnShowListener {
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val n = name.text.toString().trim()
@@ -865,8 +885,9 @@ class MainActivity : Activity(), Box.Listener {
                     n.isEmpty() -> toast("이름을 넣어 주세요")
                     u.length > 512 || p.length > 512 -> toast("512자보다 길어요")
                     else -> {
-                        // 한글 등은 저장은 하되, 상자가 못 친다는 것만 알린다
-                        if (bad != null) toast("'$bad' 같은 글자는 저장은 되지만 상자로는 입력이 안 돼요(영문·숫자·기호만)")
+                        saved = true
+                        // 한글 등도 저장은 한다. 상자로 칠 때만 막힌다.
+                        if (bad != null) toast("저장했어요. '$bad' 같은 글자는 상자로 칠 수 없어요(영문·숫자·기호만)")
                         if (e == null) {
                             vault.items += Entry(parent = parent, name = n, user = u, pw = p, memo = memo.text.toString().trim())
                             if (parent != null) expanded += parent
@@ -1134,7 +1155,7 @@ class MainActivity : Activity(), Box.Listener {
                 chooseBackup(u, "어느 백업으로 복원할까요?") { item ->
                     openBackup(u, item, "그 백업의 마스터 비밀번호를 넣어 주세요. 이 폰의 마스터 비밀번호도 이것으로 정해져요.") { list, pw ->
                         prefs.edit().putString("sync_url", u).apply()
-                        restoreWith(Parsed(list, emptyList()), pw)
+                        restoreWith(list, pw)
                     }
                 }
             }
@@ -1237,81 +1258,71 @@ class MainActivity : Activity(), Box.Listener {
         when {
             Cfb.isCfb(bytes) -> askPassword("파일 열기 암호", if (restore) "백업할 때 쓴 마스터 비밀번호를 넣어 주세요. 이 비밀번호가 이 폰의 마스터 비밀번호가 돼요." else "엑셀 파일의 열기 암호를 넣어 주세요.") { pw ->
                 work("파일 여는 중…", { parse(Xlsx.read(OfficeCrypto.decrypt(bytes, pw))) }) { r ->
-                    r.onSuccess { res -> if (restore) restoreWith(res, pw) else confirmReplace(res) }
+                    r.onSuccess { p -> if (restore) restoreWith(p.list, pw, p) else confirmReplace(p) }
                         .onFailure { toast(it.message ?: "파일을 열지 못했어요") }
                 }
             }
             Xlsx.isZip(bytes) -> {
-                val res = try { parse(Xlsx.read(bytes)) } catch (e: Exception) { toast("엑셀을 읽지 못했어요: ${e.message}"); return }
+                val p = try { parse(Xlsx.read(bytes)) } catch (e: Exception) { toast("엑셀을 읽지 못했어요: ${e.message}"); return }
                 if (restore) {
                     toast("암호 없는 파일이에요. 먼저 '새로 시작'으로 마스터 비밀번호를 정한 뒤 '엑셀 올리기'로 넣어 주세요")
-                } else confirmReplace(res)
+                } else confirmReplace(p)
             }
             else -> toast("xlsx 엑셀 파일만 읽을 수 있어요")
         }
     }
 
-    private fun restoreWith(res: Parsed, pw: String) {
+    private fun restoreWith(list: List<Entry>, pw: String, report: Parsed? = null) {
         if (pw.length < 4) { toast("비밀번호가 4자보다 짧아요"); return }
-        val list = res.items
         work("복원하는 중…", { vault.create(pw, list) }) { r ->
             r.onSuccess {
-                afterCreate()
-                if (res.skipped.isNotEmpty()) showSkipped(res, "${list.size}칸을 복원했어요.") else toast("${list.size}칸을 복원했어요")
-            }.onFailure { toast("복원하지 못했어요: ${it.message}") }
+                toast("${list.size}칸을 복원했어요")
+                if (report != null && (report.skipped.isNotEmpty() || report.odd.isNotEmpty() || report.extra.isNotEmpty())) {
+                    showMain(); importReport(report)
+                } else afterCreate()
+            }
+                .onFailure { toast("복원하지 못했어요: ${it.message}") }
         }
     }
 
-    /** 못 넣은 줄을 몇 번째 줄인지와 까닭까지 보여 준다. */
-    private fun skippedText(res: Parsed, max: Int = 40): String {
-        val sb = StringBuilder("엑셀에서 못 넣은 줄 ${res.skipped.size}개:")
-        res.skipped.take(max).forEach { (row, why) -> sb.append("\n• ${row}번째 줄: $why") }
-        if (res.skipped.size > max) sb.append("\n… 그 밖에 ${res.skipped.size - max}줄 더")
-        return sb.toString()
-    }
-
-    private fun showSkipped(res: Parsed, head: String) {
-        dialog = AlertDialog.Builder(this).setTitle("못 넣은 줄이 있어요")
-            .setMessage(head + "\n\n" + skippedText(res) + "\n\n엑셀에서 그 줄을 고친 뒤 다시 올리면 돼요.")
-            .setPositiveButton("확인", null).show()
-    }
-
-    private fun confirmReplace(res: Parsed) {
-        val list = res.items
-        val hangul = list.count { Box.badChar(it.user) != null || Box.badChar(it.pw) != null }
-        val sb = StringBuilder("지금 목록 ${vault.items.size}칸을 파일의 ${list.size}칸으로 바꿀까요? 지금 목록은 지워져요.")
-        if (hangul > 0) sb.append("\n\n${hangul}칸은 아이디·비번에 한글 같은 글자가 있어요. 목록에는 그대로 넣지만, 상자는 영문·숫자·기호만 칠 수 있어서 그 칸은 상자로 입력이 안 돼요.")
-        if (res.skipped.isNotEmpty()) sb.append("\n\n").append(skippedText(res))
-        dialog = AlertDialog.Builder(this).setTitle("엑셀 올리기").setMessage(sb.toString())
+    private fun confirmReplace(p: Parsed) {
+        val list = p.list
+        val msg = "지금 목록 ${vault.items.size}칸을 파일의 ${list.size}칸으로 바꿀까요? 지금 목록은 지워져요." +
+            (if (vault.items.isNotEmpty() && syncUrl.isNotEmpty()) " (드라이브 백업에서 되돌릴 수 있어요)" else "") +
+            (if (p.skipped.isNotEmpty()) "\n\n못 넣는 줄이 ${p.skipped.size}개 있어요. 바꾼 뒤 몇 번째 줄인지 보여 드려요." else "")
+        dialog = AlertDialog.Builder(this).setTitle("엑셀 올리기").setMessage(msg)
             .setPositiveButton("바꾸기") { _, _ ->
                 vault.items.clear(); vault.items.addAll(list); vault.save(); listAdapter?.refresh()
-                expanded.clear()
-                if (res.skipped.isNotEmpty()) showSkipped(res, "${list.size}칸으로 바꿨어요.") else toast("${list.size}칸으로 바꿨어요")
+                expanded.clear(); toast("${list.size}칸으로 바꿨어요")
+                importReport(p)
             }
             .setNegativeButton("취소", null).show()
     }
 
-    /** 엑셀에서 읽은 칸들과, 못 넣은 줄(엑셀 줄 번호 → 까닭). */
-    private class Parsed(val items: List<Entry>, val skipped: List<Pair<Int, String>>)
+    /** 엑셀 읽은 결과. skipped = 못 넣은 줄(엑셀 줄 번호, 이유), odd = 상자로 칠 수 없는 글자가 있는 줄 번호. */
+    private class Parsed(val list: List<Entry>, val skipped: List<Pair<Int, String>>, val odd: List<Int>, val extra: List<String>)
 
     /**
      * 엑셀 줄 → 나무 목록. 첫 줄 머리글을 알아본다.
      * 1.1 형식: 경로("양주 > 녹취 서버 > 녹취"), 아이디, 비번, 메모, 시험.
      * 1.0 형식: 현장, 항목, 아이디, 비번, 메모 → 경로 = 현장 > 항목.
      * 머리글이 없으면 A~E 를 1.1 형식 순서로 본다.
+     * 모르는 머리글의 칸(IP 등)은 "머리글: 값" 으로 메모에 붙인다.
+     * 한글 등 상자로 칠 수 없는 글자가 있어도 일단 넣고, odd 로 알려 준다.
      */
     private fun parse(rows: List<Array<String>>): Parsed {
-        if (rows.isEmpty()) return Parsed(emptyList(), emptyList())
+        if (rows.isEmpty()) return Parsed(emptyList(), emptyList(), emptyList(), emptyList())
         val names = listOf(
             listOf("경로", "위치", "path"),
-            listOf("현장", "사이트", "site"),
-            listOf("항목", "이름", "서버", "name"),
-            listOf("아이디", "id", "계정", "user", "사용자"),
-            listOf("비번", "비밀번호", "암호", "pw", "password"),
-            listOf("메모", "비고", "memo", "note"),
+            listOf("현장", "사이트", "지점", "장소", "site"),
+            listOf("항목", "이름", "서버", "장비", "시스템", "구분", "name"),
+            listOf("아이디", "id", "계정", "로그인", "user", "사용자", "username", "login"),
+            listOf("비번", "비밀번호", "암호", "패스워드", "pw", "password", "pass", "pwd"),
+            listOf("메모", "비고", "설명", "memo", "note"),
             listOf("시험", "test"),
         )
-        val first = rows[0].map { it.trim().lowercase().replace(" ", "") }
+        val head = rows[0].map { it.trim() }
+        val first = head.map { it.lowercase().replace(" ", "") }
         val idx = IntArray(names.size) { k -> first.indexOfFirst { h -> names[k].any { h == it } } }
         // 똑같은 머리글이 없으면 들어 있는 것으로 찾는다(예: "접속 아이디", "서버명", "비밀번호(초기)")
         // 데이터 줄을 머리글로 잘못 보지 않게 한글 이름과 "password" 만 쓰고, 비번 → 아이디 순으로 먼저 찾는다
@@ -1323,44 +1334,71 @@ class MainActivity : Activity(), Box.Listener {
         }
         val hasHeader = idx.count { it >= 0 } >= 2
         if (!hasHeader) { idx.fill(-1); idx[0] = 0; idx[3] = 1; idx[4] = 2; idx[5] = 3; idx[6] = 4 }
+        // 모르는 머리글 칸
+        val extraCols = if (hasHeader) head.indices.filter { it !in idx && head[it].isNotEmpty() } else emptyList()
         val out = ArrayList<Entry>()
         val skipped = ArrayList<Pair<Int, String>>()
+        val odd = ArrayList<Int>()
         val find = HashMap<String, Entry>()   // "부모id/이름" → 칸
         fun node(parent: Entry?, name: String, test: Boolean): Entry {
             val key = (parent?.id ?: "") + "/" + name
             return find.getOrPut(key) { Entry(parent = parent?.id, name = name, test = test).also { out += it } }
         }
         val start = if (hasHeader) 1 else 0
-        for ((ri, r) in rows.withIndex()) {
-            if (ri < start) continue
-            val rowNo = ri + 1   // 엑셀에서 보이는 줄 번호
-            if (r.all { it.isBlank() }) continue   // 빈 줄은 조용히 건너뜀
+        for (ri in start until rows.size) {
+            val r = rows[ri]
+            val line = ri + 1   // 엑셀 줄 번호
             fun col(k: Int) = idx[k].let { if (it in r.indices) r[it] else "" }
-            val parts = (if (idx[0] >= 0) col(0).split(">") else listOf(col(1), col(2)))
-                .map { it.trim() }.filter { it.isNotEmpty() }
-            // 앞뒤 공백·줄바꿈은 지운다(엑셀에서 복사해 붙일 때 자주 섞임). 한글 등 다른 글자는 그대로 넣는다.
-            val user = col(3).trim(); val pw = col(4).trim('\r', '\n'); val memo = col(5).trim()
-            val test = col(6).trim().lowercase().let { it == "y" || it == "o" || it == "1" || it == "예" }
-            if (parts.isEmpty() && user.isEmpty() && pw.isEmpty()) {
-                skipped += rowNo to "경로(이름)·아이디·비번이 모두 비어 있어요"; continue
+            if (r.all { it.isBlank() }) continue   // 빈 줄은 말없이 건너뜀
+            try {
+                val parts = (if (idx[0] >= 0) col(0).split(">") else listOf(col(1), col(2)))
+                    .map { it.trim() }.filter { it.isNotEmpty() }
+                // 앞뒤 공백·줄바꿈은 지운다(엑셀에서 복사해 붙일 때 자주 섞임). 한글 등 다른 글자는 그대로 넣는다.
+                val user = col(3).trim(); val pw = col(4).trim('\r', '\n')
+                var memo = col(5).trim()
+                val extra = extraCols.mapNotNull { c -> r.getOrNull(c)?.trim()?.takeIf { it.isNotEmpty() }?.let { "${head[c]}: $it" } }
+                if (extra.isNotEmpty()) memo = (listOf(memo).filter { it.isNotEmpty() } + extra).joinToString("\n")
+                val test = col(6).trim().lowercase().let { it == "y" || it == "o" || it == "1" || it == "예" }
+                if (parts.isEmpty() && user.isEmpty() && pw.isEmpty()) {
+                    skipped += line to "이름(경로)·아이디·비번이 다 비어 있음"
+                    continue
+                }
+                val path = parts.ifEmpty { listOf(user.ifEmpty { "이름 없음" }) }
+                var parent: Entry? = null
+                for (n in path.dropLast(1)) parent = node(parent, n, test)
+                var last = node(parent, path.last(), test)
+                if ((last.user.isNotEmpty() || last.pw.isNotEmpty()) && (user.isNotEmpty() || pw.isNotEmpty())) {
+                    // 같은 경로가 또 나오면 이름이 같은 칸을 하나 더 만든다
+                    last = Entry(parent = parent?.id, name = path.last(), test = test).also { out += it }
+                }
+                if (user.isNotEmpty()) last.user = user
+                if (pw.isNotEmpty()) last.pw = pw
+                if (memo.isNotEmpty()) last.memo = if (last.memo.isEmpty()) memo else last.memo + "\n" + memo
+                if (test) last.test = true
+                if (Box.badChar(user) != null || Box.badChar(pw) != null || user.length > 512 || pw.length > 512) odd += line
+            } catch (e: Exception) {
+                skipped += line to "읽는 중 오류(${e.message ?: e.javaClass.simpleName})"
             }
-            if (user.length > 512 || pw.length > 512) {
-                skipped += rowNo to "아이디나 비번이 512자보다 길어요"; continue
-            }
-            val path = parts.ifEmpty { listOf(user.ifEmpty { "이름 없음" }) }
-            var parent: Entry? = null
-            for (n in path.dropLast(1)) parent = node(parent, n, test)
-            var last = node(parent, path.last(), test)
-            if ((last.user.isNotEmpty() || last.pw.isNotEmpty()) && (user.isNotEmpty() || pw.isNotEmpty())) {
-                // 같은 경로가 또 나오면 이름이 같은 칸을 하나 더 만든다
-                last = Entry(parent = parent?.id, name = path.last(), test = test).also { out += it }
-            }
-            if (user.isNotEmpty()) last.user = user
-            if (pw.isNotEmpty()) last.pw = pw
-            if (memo.isNotEmpty()) last.memo = memo
-            if (test) last.test = true
         }
-        return Parsed(out, skipped)
+        return Parsed(out, skipped, odd, extraCols.map { head[it] })
+    }
+
+    /** 가져오기 뒤 알림: 못 넣은 줄, 상자로 칠 수 없는 글자가 있는 줄, 메모로 붙인 칸. */
+    private fun importReport(p: Parsed) {
+        if (p.skipped.isEmpty() && p.odd.isEmpty() && p.extra.isEmpty()) return
+        fun lines(l: List<Int>) = (if (l.size > 30) l.take(30).joinToString(", ") + " 외 ${l.size - 30}줄" else l.joinToString(", "))
+        val sb = StringBuilder()
+        if (p.skipped.isNotEmpty()) {
+            sb.append("못 넣은 줄 ${p.skipped.size}개\n")
+            p.skipped.take(30).forEach { (n, why) -> sb.append("• ${n}번째 줄: $why\n") }
+            if (p.skipped.size > 30) sb.append("• 외 ${p.skipped.size - 30}줄\n")
+        } else sb.append("못 넣은 줄은 없어요.\n")
+        if (p.odd.isNotEmpty()) {
+            sb.append("\n한글처럼 상자로 칠 수 없는 글자(또는 512자 넘음)가 있지만 넣은 줄 ${p.odd.size}개: ${lines(p.odd)}번째 줄. 보기는 되고 입력 버튼만 안 돼요.\n")
+        }
+        if (p.extra.isNotEmpty()) sb.append("\n'${p.extra.joinToString("', '")}' 칸은 메모에 붙여 넣었어요.")
+        dialog = AlertDialog.Builder(this).setTitle("가져오기 결과").setMessage(sb.toString().trim())
+            .setPositiveButton("확인", null).show()
     }
 
     companion object {
